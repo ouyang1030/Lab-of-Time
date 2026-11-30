@@ -1,0 +1,1 @@
+ALTER TABLE `items` ADD `subscription_id` text DEFAULT '' NOT NULL;

@@ -46,6 +46,8 @@ export const items = sqliteTable("items", {
   importBatch: text("import_batch").notNull().default(""),
   importedBy: text("imported_by").notNull().default(""),
   sourceData: text("source_data").notNull().default(""),
+  // The subscription that tracks this item and may remove it; "" for all other items.
+  subscriptionId: text("subscription_id").notNull().default(""),
   cycle: text("cycle", {
     enum: ["week", "month", "quarter", "year"],
   }).notNull(),

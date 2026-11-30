@@ -3,14 +3,23 @@
 // member edited locally is kept while untouched fields follow the source.
 import type { ImportedEvent, ImportRange } from "./import-calendar.ts";
 import { overlapsDates } from "./item-dates.ts";
+import type { Item } from "./model.ts";
 
 export type SyncFields = Pick<ImportedEvent, "title" | "date" | "endDate" | "allDay" | "time" | "endTime" | "description" | "location">;
 export type SourceData = { uid: string; key: string; fields: SyncFields };
-export type ExistingImport = SyncFields & { id: string; ownerId: string; version: number; sourceData: string; hasRsvp: boolean };
+/** What an import stores in the fields a feed does not supply; any other value is a local edit. */
+export const IMPORT_DEFAULTS = {
+  type: "meeting", cycle: "week", status: "todo", priority: "normal", url: "",
+  seriesId: "", repeatEvery: "", repeatUntil: "",
+} as const;
+export const IMPORT_DEFAULT_KEYS = Object.keys(IMPORT_DEFAULTS) as (keyof typeof IMPORT_DEFAULTS)[];
+export type ExistingImport = SyncFields & Pick<Item, keyof typeof IMPORT_DEFAULTS> & {
+  id: string; ownerId: string; version: number; sourceData: string; importBatch: string; subscriptionId: string; hasRsvp: boolean;
+};
 export type IncomingImport = { id: string; event: ImportedEvent };
 export type SyncPlan = {
   insert: IncomingImport[];
-  update: { id: string; version: number; fields: Partial<SyncFields>; sourceData: string }[];
+  update: { id: string; version: number; fields: Partial<SyncFields>; sourceData: string; subscriptionId: string }[];
   remove: { id: string; version: number }[];
   preserved: number;
 };
@@ -39,11 +48,19 @@ function readSourceData(row: ExistingImport): SourceData | null {
 
 const sameGroup = (a: SyncFields, b: SyncFields, group: (keyof SyncFields)[]) => group.every((key) => a[key] === b[key]);
 
-export function planSync({ existing, incoming, incomplete, importerId, range }: {
+function isUnedited(row: ExistingImport, importerId: string, source: SourceData) {
+  return row.ownerId === importerId && !row.hasRsvp
+    && sameGroup(syncFields(row), source.fields, Object.keys(source.fields) as (keyof SyncFields)[])
+    && IMPORT_DEFAULT_KEYS.every((key) => row[key] === IMPORT_DEFAULTS[key]);
+}
+
+/** `existing` holds every import under this calendar name; only items this subscription tracks are removed. */
+export function planSync({ existing, incoming, incomplete, importerId, subscriptionId, range }: {
   existing: ExistingImport[];
   incoming: IncomingImport[];
   incomplete: string[];
   importerId: string;
+  subscriptionId: string;
   range: ImportRange;
 }): SyncPlan {
   const plan: SyncPlan = { insert: [], update: [], remove: [], preserved: 0 };
@@ -64,17 +81,19 @@ export function planSync({ existing, incoming, incomplete, importerId, range }: 
     }
     if (conflict) plan.preserved++;
     const sourceData = sourceDataFor(entry.event);
-    if (Object.keys(fields).length || sourceData !== row.sourceData)
-      plan.update.push({ id: row.id, version: row.version, fields, sourceData });
+    // Finding a meeting in the feed proves it belongs to it, which also covers meetings synced before
+    // ownership was stored. Meetings imported from a file follow the feed but are never removed by it.
+    const tracker = row.importBatch ? "" : subscriptionId;
+    if (Object.keys(fields).length || sourceData !== row.sourceData || tracker !== row.subscriptionId)
+      plan.update.push({ id: row.id, version: row.version, fields, sourceData, subscriptionId: tracker });
   }
   // An empty feed is more likely a provider glitch than a deliberate wipe.
   if (!incoming.length) return plan;
   const seen = new Set(incoming.map((entry) => entry.id)), failed = new Set(incomplete);
   for (const row of existing) {
-    if (seen.has(row.id) || !overlapsDates(row, range.from, range.to)) continue;
+    if (row.subscriptionId !== subscriptionId || seen.has(row.id) || !overlapsDates(row, range.from, range.to)) continue;
     const source = readSourceData(row);
-    const untouched = source && row.ownerId === importerId && !row.hasRsvp && sameGroup(syncFields(row), source.fields, Object.keys(source.fields) as (keyof SyncFields)[]);
-    if (untouched && !failed.has(source.uid)) plan.remove.push({ id: row.id, version: row.version });
+    if (source && isUnedited(row, importerId, source) && !failed.has(source.uid)) plan.remove.push({ id: row.id, version: row.version });
     else plan.preserved++;
   }
   return plan;

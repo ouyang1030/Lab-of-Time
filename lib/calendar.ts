@@ -84,12 +84,12 @@ export function layoutWeekRow(
   const multiDayItems = weekItems
     .filter((item) => lastItemDate(item) > item.date)
     .sort((a, b) => {
-      const dateCmp = a.date.localeCompare(b.date);
-      if (dateCmp !== 0) return dateCmp;
-      const aSpan = lastItemDate(a).localeCompare(a.date);
-      const bSpan = lastItemDate(b).localeCompare(b.date);
-      if (bSpan !== aSpan) return bSpan - aSpan;
-      return a.time.localeCompare(b.time);
+      // Among items that start together, the longest takes the top track.
+      return (
+        a.date.localeCompare(b.date) ||
+        lastItemDate(b).localeCompare(lastItemDate(a)) ||
+        a.time.localeCompare(b.time)
+      );
     });
 
   const singleDayItems = weekItems

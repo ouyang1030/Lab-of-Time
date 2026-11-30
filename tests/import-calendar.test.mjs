@@ -35,6 +35,10 @@ test('single occurrence changes and cancellations use stable original keys',()=>
  assert.equal(JSON.parse(result.events[1].key)[1],'2026-01-11T10:00:00');
  assert.equal(parseCalendar(text,{from:'2026-01-15',to:'2026-01-15'}).events[0].title,'Moved');
 });
+test('a changed occurrence without its series marks the series incomplete',()=>{
+ const result=parse('RECURRENCE-ID:20260111T100000\r\nDTSTART:20260115T120000\r\nDTEND:20260115T130000');
+ assert.equal(result.events.length,0);assert.match(result.warnings[0],/master missing/);assert.deepEqual(result.incomplete,['sample']);
+});
 test('unknown zones and unsupported series are explicitly reported',()=>{
  assert.match(parse('DTSTART;TZID=Unknown/Zone:20260110T100000\r\nDTEND;TZID=Unknown/Zone:20260110T110000').warnings[0],/timezone/);
  const result=parse('DTSTART:20260110T100000\r\nDTEND:20260110T110000\r\nRRULE:FREQ=SECONDLY');
@@ -47,6 +51,12 @@ test('export and reimport preserve all-day and multi-day dates',()=>{
   const back=parseCalendar(toCalendar([{...event,id:'export',type:'meeting'}]),range).events[0];
   for(const field of ['date','endDate','time','endTime','allDay']) assert.equal(back[field],event[field]);
  }
+});
+test('exporting a multi-day task without an end time keeps its last day',()=>{
+ const task={id:'export',type:'task',title:'Task',description:'',location:'',date:'2026-12-01',time:'09:00',endTime:'',allDay:false,version:1};
+ const back=(endDate)=>parseCalendar(toCalendar([{...task,endDate}]),range).events[0];
+ assert.equal(back('2026-12-03').date,'2026-12-01');assert.equal(lastItemDate(back('2026-12-03')),'2026-12-03');
+ for(const endDate of ['','2026-12-01']) assert.equal(back(endDate).endTime,'09:00','single-day tasks stay a point in time');
 });
 test('invalid format, range and oversized input fail',()=>{
  assert.throws(()=>parseCalendar('not a calendar'));assert.throws(()=>parseCalendar('x'.repeat(2000001)));

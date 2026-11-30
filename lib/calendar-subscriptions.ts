@@ -5,7 +5,8 @@ import * as schema from "../db/schema";
 import { attendance, calendarSubscriptions, items, members } from "../db/schema";
 import { fetchCalendarText } from "./calendar-url";
 import { defaultImportRange, parseCalendar } from "./import-calendar";
-import { importedItemId, planSync, sourceDataFor } from "./calendar-merge";
+import { IMPORT_DEFAULTS, importedItemId, planSync, sourceDataFor } from "./calendar-merge";
+import { MAX_LAB_ITEMS } from "./model";
 
 type Db = DrizzleD1Database<typeof schema>;
 type Subscription = typeof calendarSubscriptions.$inferSelect;
@@ -57,31 +58,36 @@ export async function syncSubscription(db: Db, subscription: Subscription, now =
     incoming,
     incomplete: parsed.incomplete,
     importerId: subscription.memberId,
+    subscriptionId: subscription.id,
     range,
   });
-  const statements = [
-    ...plan.insert.map(({ id, event }) => db.insert(items).values({
-      id, groupId: subscription.groupId, ownerId: subscription.memberId, importedBy: subscription.memberId,
-      sourceName: subscription.name, sourceData: sourceDataFor(event), importBatch: "",
-      title: event.title, date: event.date, endDate: event.endDate, allDay: event.allDay, time: event.time,
-      endTime: event.endTime, description: event.description, location: event.location,
-      type: "meeting" as const, cycle: "week" as const, status: "todo" as const, priority: "normal" as const, version: 1,
-    }).onConflictDoNothing()),
+  // Removals run before the capacity check because they make room for new meetings.
+  await runBatches(db, [
     ...plan.update.map((change) => db.update(items)
-      .set({ ...change.fields, sourceData: change.sourceData, ...(Object.keys(change.fields).length ? { version: change.version + 1 } : {}) })
+      .set({ ...change.fields, sourceData: change.sourceData, subscriptionId: change.subscriptionId, ...(Object.keys(change.fields).length ? { version: change.version + 1 } : {}) })
       .where(and(eq(items.id, change.id), eq(items.version, change.version)))),
     ...plan.remove.map((entry) => db.delete(items).where(and(
       eq(items.id, entry.id), eq(items.version, entry.version),
       sql`NOT EXISTS (SELECT 1 FROM attendance WHERE attendance.item_id = ${items.id})`,
     ))),
-  ];
-  await runBatches(db, statements);
+  ]);
+  const full = plan.insert.length > 0 &&
+    (await db.$count(items, eq(items.groupId, subscription.groupId))) + plan.insert.length > MAX_LAB_ITEMS;
+  if (!full)
+    await runBatches(db, plan.insert.map(({ id, event }) => db.insert(items).values({
+      ...IMPORT_DEFAULTS,
+      id, groupId: subscription.groupId, ownerId: subscription.memberId, importedBy: subscription.memberId,
+      sourceName: subscription.name, sourceData: sourceDataFor(event), subscriptionId: subscription.id,
+      title: event.title, date: event.date, endDate: event.endDate, allDay: event.allDay, time: event.time,
+      endTime: event.endTime, description: event.description, location: event.location,
+    }).onConflictDoNothing()));
   const changed = plan.update.filter((change) => Object.keys(change.fields).length).length;
-  const parts = [`${plan.insert.length} added`, `${changed} updated`, `${plan.remove.length} removed`];
+  const parts = [`${full ? 0 : plan.insert.length} added`, `${changed} updated`, `${plan.remove.length} removed`];
   if (plan.preserved) parts.push(`${plan.preserved} kept with local edits`);
   if (parsed.warnings.length) parts.push(`${parsed.warnings.length} skipped`);
+  if (full) parts.push(`${plan.insert.length} not added because a lab can hold at most ${MAX_LAB_ITEMS} items`);
   const message = parts.join(" · ");
-  await finish(true, message);
+  await finish(!full, message);
   return message;
 }
 

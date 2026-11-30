@@ -287,3 +287,19 @@ test("PC bookings finish when their end passes; other items finish when done", (
   assert.equal(isFinished({ ...booking, type: "meeting" }, later), false);
   assert.equal(isFinished({ ...booking, type: "task", status: "done" }, { date: "2026-01-01", time: "00:00" }), true);
 });
+
+test("the longest item takes the top track, so it stays visible after shorter ones end", () => {
+  const monday = parseDate("2026-12-07");
+  const week = Array.from({ length: 7 }, (_, i) => addDays(monday, i));
+  const item = (id, endDate, time) => ({
+    id, date: "2026-12-07", endDate, allDay: false, time, endTime: "17:00", type: "meeting",
+  });
+  const slots = layoutWeekRow(week, [
+    item("a", "2026-12-08", "08:00"),
+    item("b", "2026-12-08", "09:00"),
+    item("c", "2026-12-08", "10:00"),
+    item("long", "2026-12-11", "11:00"),
+  ]);
+  for (const day of slots.slice(0, 5)) assert.equal(day[0]?.item.id, "long");
+  assert.deepEqual(slots[0].map((slot) => slot?.item.id), ["long", "a", "b", "c"]);
+});

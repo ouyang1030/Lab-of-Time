@@ -50,7 +50,7 @@ import {
   type Snapshot,
   type View,
 } from "@/lib/model";
-import { isFinished, overlapsDates, itemTimeLabel, viennaDateTime } from "@/lib/item-dates";
+import { isFinished, lastItemDate, overlapsDates, itemTimeLabel, viennaDateTime } from "@/lib/item-dates";
 import CalendarImport from "./components/calendar-import";
 import CalendarExport from "./components/calendar-export";
 
@@ -215,6 +215,10 @@ export default function ResearchApp({
   const me = data.members.find(
     (member) => member.id === snapshot?.user?.userId,
   );
+  const [rangeStart, rangeEnd] = periodRange(date, view);
+  // Changing the period keeps the selected day, but new items belong in the period on screen.
+  const newItemDay =
+    selectedDay >= rangeStart && selectedDay <= rangeEnd ? selectedDay : rangeStart;
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       // Browser autofill dispatches keydown events without a key, so compare instead of calling methods on it.
@@ -241,15 +245,14 @@ export default function ResearchApp({
         return;
       event.preventDefault();
       setEditor(
-        newItem(me.id, selectedDay, SECTION_TYPES[section] ?? "task", view),
+        newItem(me.id, newItemDay, SECTION_TYPES[section] ?? "task", view),
       );
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [editor, importOpen, exportOpen, panel, me, section, selectedDay, view]);
+  }, [editor, importOpen, exportOpen, panel, me, section, newItemDay, view]);
   const activeMembers = data.members.filter((member) => member.active);
   const todayKey = now.date;
-  const [rangeStart, rangeEnd] = periodRange(date, view);
   // Availability depends on everyone's bookings, so PC Bookings has no member filter.
   const filtered = data.items.filter(
     (item) =>
@@ -260,6 +263,8 @@ export default function ResearchApp({
   const sectionType = SECTION_TYPES[section];
   const byDateTime = (a: Item, b: Item) =>
     `${a.date}${a.time}`.localeCompare(`${b.date}${b.time}`);
+  const byDue = (a: Item, b: Item) =>
+    `${lastItemDate(a)}${a.time}`.localeCompare(`${lastItemDate(b)}${b.time}`);
   const searchResults = filtered
     .filter((item) => !sectionType || item.type === sectionType)
     .sort(byDateTime);
@@ -268,7 +273,7 @@ export default function ResearchApp({
   );
   const sectionItems = inPeriod
     .filter((item) => item.type === sectionType)
-    .sort(byDateTime);
+    .sort(section === "tasks" || section === "milestones" ? byDue : byDateTime);
   const selectedItems = filtered
     .filter((item) => overlapsDates(item, selectedDay))
     .sort((a, b) => a.time.localeCompare(b.time));
@@ -276,10 +281,10 @@ export default function ResearchApp({
     .filter(
       (item) =>
         item.type === "milestone" &&
-        item.date >= todayKey &&
+        lastItemDate(item) >= todayKey &&
         item.status !== "done",
     )
-    .sort((a, b) => a.date.localeCompare(b.date))
+    .sort(byDue)
     .slice(0, 3);
   const periodLabel =
     view === "year"
@@ -335,11 +340,9 @@ export default function ResearchApp({
       if (conflict) void load();
     }
   };
-  const createItem = (
-    day = selectedDay,
-    type: ItemType = SECTION_TYPES[section] ?? "task",
-  ) => {
-    if (me) setEditor(newItem(me.id, day, type, view));
+  const createItem = (day = newItemDay) => {
+    if (me)
+      setEditor(newItem(me.id, day, SECTION_TYPES[section] ?? "task", view));
   };
   // Omitting repeat keeps the item's series as it is.
   const saveItem = (item: Item, repeat?: Repeat | null) => {
@@ -665,7 +668,7 @@ export default function ResearchApp({
                       <CalendarExport
                         feed={data.calendarFeed}
                         feedToken={feedToken}
-                        periodItems={inPeriod}
+                        periodItems={sectionType ? sectionItems : inPeriod}
                         periodLabel={periodLabel}
                         busy={busy}
                         onCommand={mutate}
@@ -790,7 +793,7 @@ export default function ResearchApp({
                                   {item.title}
                                 </strong>
                                 <span>
-                                  {CYCLE_LABELS[item.cycle]} · Due {item.date}
+                                  {CYCLE_LABELS[item.cycle]} · Due {lastItemDate(item)}
                                 </span>
                               </button>
                               <span className={`status-tag ${item.status}`}>
@@ -813,7 +816,7 @@ export default function ResearchApp({
                               icon={<Flag size={27} />}
                               title="No milestones in this period"
                               description="Add a milestone or adjust your filters."
-                              onAction={() => createItem(selectedDay, "milestone")}
+                              onAction={() => createItem()}
                             />
                           ))}
                       </div>
@@ -859,14 +862,14 @@ export default function ResearchApp({
                           title="No PC bookings this period"
                           description="Reserve the shared lab PC."
                           actionLabel="Book the lab PC"
-                          onAction={() => createItem(selectedDay >= rangeStart && selectedDay <= rangeEnd ? selectedDay : rangeStart)}
+                          onAction={() => createItem()}
                         />
                       ) : (
                         <Empty
                           icon={<Video size={27} />}
                           title="No meetings scheduled"
                           description="Schedule a meeting for this period."
-                          onAction={() => createItem(selectedDay, "meeting")}
+                          onAction={() => createItem()}
                         />
                       ))}
                     </div>
@@ -963,8 +966,8 @@ export default function ResearchApp({
                         onClick={() => setEditor(item)}
                       >
                         <span className="milestone-month">
-                          {shortMonth(item.date)}
-                          <strong>{Number(item.date.slice(8))}</strong>
+                          {shortMonth(lastItemDate(item))}
+                          <strong>{Number(lastItemDate(item).slice(8))}</strong>
                         </span>
                         <span>
                           <strong>{item.title}</strong>

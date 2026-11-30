@@ -8,8 +8,8 @@ Shared research calendar for a lab with tasks, meetings, milestones and shared P
 - **Items**: Mac Calendar–style editor with location, all-day and multi-day dates, repeats (daily to yearly, up to 100 items; changing the rule replaces the later occurrences instead of adding to them), cycle, status, priority, assignee, notes and a URL.
 - **Meetings**: time ranges and Attend / Decline responses.
 - **Shared PC bookings**: select **PC Booking** to reserve the lab’s shared computer. One-off bookings can span midnight. D1 rejects overlapping bookings in the same lab and permits back-to-back slots. Calendar tags turn grey and struck through, like done items, once a booking ends.
-- **Import & subscribe**: ICS files or public HTTPS / `webcal://` feeds (Google, Outlook, Apple, university calendars). Subscriptions sync every 12 hours or on demand, keep local edits, and can be undone per batch.
-- **Subscribe & export**: each member can create one secret subscription link (`https://…/api/calendar/<token>.ics`, or `webcal://` for Apple Calendar) for Google Calendar, Apple Calendar or Outlook, showing either *My items* (assigned items and accepted meetings) or the *Whole lab*. The scope can be changed without changing the link. Feeds cover items from the past 90 days onward and leave out events the member imported from other calendars, so those do not appear twice. Calendar apps decide how often they refresh (Google can take up to a day), and subscriptions are read-only. The current period, with filters applied, can still be downloaded as `lab-of-time.ics`.
+- **Import & subscribe**: ICS files or public HTTPS / `webcal://` feeds (Google, Outlook, Apple, university calendars). Subscriptions sync every 12 hours or on demand and keep local edits. They remove only unedited meetings they track, never file imports with the same name. File imports can be undone per batch.
+- **Subscribe & export**: each member can create one secret subscription link (`https://…/api/calendar/<token>.ics`, or `webcal://` for Apple Calendar) for Google Calendar, Apple Calendar or Outlook, showing either *My items* (assigned items and accepted meetings) or the *Whole lab*. The scope can be changed without changing the link. Feeds cover items from the past 90 days onward and leave out events the member imported from other calendars, so those do not appear twice. Calendar apps decide how often they refresh (Google can take up to a day), and subscriptions are read-only. The current period of the open page, with filters applied, can still be downloaded as `lab-of-time.ics`.
 - **Labs & roles**: email/password accounts; after signing up, a user creates a lab or joins one with an invite code.
 
 | Role | Can |
@@ -35,7 +35,7 @@ npm run build && npm run cf:d1:migrate:local   # first run and after new migrati
 npm run dev -- --hostname 127.0.0.1 --port 5173
 ```
 
-`npm run check` runs the type check, lint, unit tests and integration tests. Integration tests need the dev server, `.dev.vars` and internet access (Turnstile's siteverify is called even with test keys). Each run registers about 18 accounts, so more than five runs an hour hit the site-wide sign-up limit.
+`npm run check` runs the type check, lint, unit tests and integration tests. Unit tests include the API route on an in-memory D1 and need no server or network. Integration tests need the dev server, `.dev.vars` and internet access (Turnstile's siteverify is called even with test keys). Each run registers about 18 accounts, so more than five runs an hour hit the site-wide sign-up limit.
 
 ## Deployment
 
@@ -71,10 +71,10 @@ Run migrations before deploying code that depends on them. Roll back with `npx w
   - Signed-in members: 60 write requests per minute.
   - Calendar feeds: 10 per hour.
   - Subscription links: 60 fetches per hour per link.
-- Requests are capped at 3 MB (a declared `Content-Length` is required) and labs at 10,000 items. Changing the sign-in email requires the current password.
+- Requests are capped at 3 MB (a declared `Content-Length` is required) and labs at 10,000 items; when a sync's new meetings do not fit, none are added and the subscription says why. Changing the sign-in email requires the current password.
 - Item URLs must be single-line `http(s)` addresses; exported ICS text is escaped.
 - Every query is scoped to the member's lab. Anonymous responses contain no lab data.
-- Password recovery uses Owner-issued, single-use reset codes valid for 24 hours.
+- Password recovery uses Owner-issued, single-use reset codes valid for 24 hours. Leaving, removal and dissolving the lab revoke them.
 - Ownership transfer is atomic; the former Owner becomes Admin.
 - Feed URLs are checked hop by hop against private networks (2 MB, 3 redirects).
 - Subscription links carry a 256-bit random token that is shown once and stored only as a SHA-256 hash. A link is served only while its member is active in the lab that issued it. Creating a new link retires the old one, and leaving, removal, account deletion and dissolving the lab delete it.

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {normalizeCalendarUrl,isPrivateAddress,fetchCalendarText} from '../lib/calendar-url.ts';
-import {planSync,sourceDataFor,importedItemId} from '../lib/calendar-merge.ts';
+import {planSync,sourceDataFor,importedItemId,IMPORT_DEFAULTS} from '../lib/calendar-merge.ts';
 
 const ics='BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR';
 const dns=(map)=>(host,type)=>({Answer:(map[host]||[]).filter(a=>type==='A'?a.includes('.'):a.includes(':')).map(data=>({type:type==='A'?1:28,data}))});
@@ -40,8 +40,8 @@ test('feed fetch validates DNS and every redirect hop',async()=>{
 
 const range={from:'2026-11-01',to:'2027-11-01'};
 const event=(over={})=>({key:'u1',uid:'u1',title:'Group meeting',date:'2026-11-12',endDate:'2026-11-12',allDay:false,time:'10:00',endTime:'11:00',description:'',location:'Room 1',...over});
-const row=(source,over={})=>({id:'i1',ownerId:'m1',version:2,hasRsvp:false,sourceData:sourceDataFor(source),...source,...over});
-const plan=(existing,incoming,incomplete=[])=>planSync({existing,incoming:incoming.map(e=>({id:'i'+e.key.slice(1),event:e})),incomplete,importerId:'m1',range});
+const row=(source,over={})=>({...IMPORT_DEFAULTS,id:'i1',ownerId:'m1',version:2,importBatch:'',subscriptionId:'s1',hasRsvp:false,sourceData:sourceDataFor(source),...source,...over});
+const plan=(existing,incoming,incomplete=[])=>planSync({existing,incoming:incoming.map(e=>({id:'i'+e.key.slice(1),event:e})),incomplete,importerId:'m1',subscriptionId:'s1',range});
 
 test('three-way merge applies external changes and keeps local edits',()=>{
  const base=event();
@@ -69,6 +69,31 @@ test('external deletions remove only untouched meetings from fully parsed series
  assert.equal(plan([row(base),row(other,{id:'i2'})],[other],['u1']).remove.length,0,'failed series are not deletions');
  assert.equal(plan([row(base)],[]).remove.length,0,'empty feed never wipes meetings');
  assert.equal(plan([row(event({date:'2026-01-05',endDate:'2026-01-05'})),row(other,{id:'i2'})],[other]).remove.length,0,'outside window');
+});
+
+test('any local change protects a meeting from external deletion',()=>{
+ const base=event(), other=event({key:'u2',uid:'u2'});
+ const edits={type:'task',cycle:'month',status:'done',priority:'high',url:'https://example.org',seriesId:'series',repeatEvery:'week',repeatUntil:'2026-12-31'};
+ assert.deepEqual(Object.keys(edits).sort(),Object.keys(IMPORT_DEFAULTS).sort());
+ for(const [field,value] of Object.entries(edits)){
+  const p=plan([row(base,{[field]:value}),row(other,{id:'i2'})],[other]);
+  assert.equal(p.remove.length,0,field);assert.equal(p.preserved,1,field);
+ }
+});
+
+test('a subscription removes only the meetings it tracks',()=>{
+ const base=event(), other=event({key:'u2',uid:'u2'});
+ // Same calendar name, but from a file, an older subscription, or before ownership was stored.
+ for(const over of [{subscriptionId:'',importBatch:'batch'},{subscriptionId:'stopped'},{subscriptionId:''}]){
+  const p=plan([row(base,over),row(other,{id:'i2'})],[other]);
+  assert.equal(p.remove.length,0);assert.equal(p.preserved,0);
+ }
+ // Being in the feed makes it tracked, unless it came from a file; those still follow the feed.
+ for(const subscriptionId of ['','stopped']) assert.equal(plan([row(base,{subscriptionId})],[base]).update[0].subscriptionId,'s1');
+ const file=row(base,{subscriptionId:'',importBatch:'batch'});
+ assert.equal(plan([file],[base]).update.length,0);
+ const [change]=plan([file],[event({title:'Renamed'})]).update;
+ assert.equal(change.subscriptionId,'');assert.deepEqual(change.fields,{title:'Renamed'});
 });
 
 test('imported item IDs are stable per lab, member, calendar and event',async()=>{

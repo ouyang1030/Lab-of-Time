@@ -77,7 +77,10 @@ export default function CalendarExport({
             The link is shown only once, and anyone with it can read these items. Need it again? Create a new link; the
             old one stops working.
           </p>
-          <p>Download saves the current period with your filters as a one-time file that does not update.</p>
+          <p>
+            Download saves the current period of the page you are on, with your filters, as a one-time file that does
+            not update.
+          </p>
         </div>
         <section aria-labelledby="feed-heading">
           <h3 id="feed-heading">Subscribe</h3>

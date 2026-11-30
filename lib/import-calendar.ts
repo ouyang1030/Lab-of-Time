@@ -106,7 +106,11 @@ export function parseCalendar(text: string, range = defaultImportRange()): { eve
         warnings.push(`${title}: ${error instanceof Error?error.message:'Invalid event'}`);
       }
     }
-    for(const c of components.filter(c=>c.hasProperty('recurrence-id'))) if(!masters.some(m=>m.getFirstPropertyValue('uid')===c.getFirstPropertyValue('uid'))) warnings.push(`${c.getFirstPropertyValue('summary')||'Event'}: Recurrence master missing`);
+    for(const c of components.filter(c=>c.hasProperty('recurrence-id'))) if(!masters.some(m=>m.getFirstPropertyValue('uid')===c.getFirstPropertyValue('uid'))) {
+      // The rest of the series is unknown, not deleted.
+      incomplete.add(String(c.getFirstPropertyValue('uid')||''));
+      warnings.push(`${c.getFirstPropertyValue('summary')||'Event'}: Recurrence master missing`);
+    }
     if(!components.length) warnings.push('No events found');
     return {events:[...events.values()].sort((a,b)=>(a.date+a.time).localeCompare(b.date+b.time)),warnings,incomplete:[...incomplete]};
   } finally {ICAL.TimezoneService.reset();}

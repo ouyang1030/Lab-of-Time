@@ -1,5 +1,6 @@
 import type { RepeatEvery } from "./repeat";
 
+export const MAX_LAB_ITEMS = 10_000;
 export type View = "week" | "month" | "quarter" | "year";
 export const ITEM_TYPES = ["task", "meeting", "milestone", "lab_pc"] as const;
 export type ItemType = (typeof ITEM_TYPES)[number];

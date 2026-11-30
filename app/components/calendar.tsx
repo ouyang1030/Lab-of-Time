@@ -5,6 +5,7 @@ import {
   addDays,
   dateKey,
   monthDays,
+  parseDate,
   startOfWeek,
   periodRange,
   layoutWeekRow,
@@ -218,8 +219,10 @@ function MiniMonth({
               />
               <span>{item.title}</span>
               <time>
-                {month.toLocaleDateString("en-US", { month: "short" })}{" "}
-                {Number(item.date.slice(8))}
+                {parseDate(lastItemDate(item)).toLocaleDateString("en-US", {
+                  month: "short",
+                  day: "numeric",
+                })}
               </time>
             </button>
           ))}
@@ -318,7 +321,9 @@ export default function Calendar({
             return week.map((day, colIdx) => {
               const key = dateKey(day);
               const daySlotItems = rowSlots[colIdx];
-              const allDayEntries = items.filter((item) => overlapsDates(item, key));
+              // Empty tracks also take up rows, so count the items actually cut off.
+              const hiddenCount =
+                view === "month" ? daySlotItems.slice(3).filter(Boolean).length : 0;
               const isMonthOutside =
                 day.getMonth() !== date.getMonth() && view === "month";
               const isWeekend = colIdx > 4;
@@ -418,9 +423,9 @@ export default function Calendar({
                         </button>
                       )}
                   </div>
-                  {view === "month" && allDayEntries.length > 3 && (
+                  {hiddenCount > 0 && (
                     <button className="more-events" onClick={() => onDay(key)}>
-                      +{allDayEntries.length - 3} more
+                      +{hiddenCount} more
                     </button>
                   )}
                 </div>

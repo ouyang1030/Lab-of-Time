@@ -1,13 +1,13 @@
 import { parseCalendar } from "@/lib/import-calendar";
 import { CalendarUrlError, fetchCalendarText, normalizeCalendarUrl } from "@/lib/calendar-url";
-import { importedItemId, sourceDataFor } from "@/lib/calendar-merge";
+import { IMPORT_DEFAULTS, IMPORT_DEFAULT_KEYS, importedItemId, sourceDataFor } from "@/lib/calendar-merge";
 import { CalendarFeedError, syncSubscription } from "@/lib/calendar-subscriptions";
 import { hash, compare } from "bcryptjs";
-import { and, eq, gt, lt, ne, sql } from "drizzle-orm";
+import { and, eq, getTableColumns, gt, lt, ne, sql, type SQL } from "drizzle-orm";
 import { z, ZodError } from "zod";
 import { getDb } from "@/db";
 import { groups, members, items, attendance, accounts, sessions, passwordResets, calendarSubscriptions, calendarFeeds } from "@/db/schema";
-import { FEED_SCOPES, FEED_SCOPE_LABELS, ITEM_TYPES, TYPE_LABELS, MEMBER_COLORS, type MemberColor, canEdit } from "@/lib/model";
+import { FEED_SCOPES, FEED_SCOPE_LABELS, ITEM_TYPES, TYPE_LABELS, MEMBER_COLORS, MAX_LAB_ITEMS, type MemberColor, canEdit } from "@/lib/model";
 import { itemTimeLabel, viennaDateTime } from "@/lib/item-dates";
 import { countAttempt, sha256Hex } from "@/lib/server-security";
 import { validDate } from "@/lib/calendar";
@@ -21,7 +21,6 @@ export const dynamic = "force-dynamic";
 const SESSION_COOKIE = "lot_member";
 // A 2 MB ICS upload grows when JSON escapes its line breaks.
 const MAX_BODY_BYTES = 3_000_000;
-const MAX_LAB_ITEMS = 10_000;
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
@@ -267,7 +266,7 @@ async function verifyHuman(token: string, request: Request) {
   throw new HttpError(403, "Human verification failed. Please try again.");
 }
 
-/** Removes a lab with its items, responses, feeds and memberships; accounts and sessions stay. */
+/** Removes a lab with its items, responses, feeds, memberships and the reset codes it issued; accounts and sessions stay. */
 function labDeletion(groupId: string) {
   const db = getDb();
   return [
@@ -276,6 +275,7 @@ function labDeletion(groupId: string) {
     db.delete(calendarSubscriptions).where(eq(calendarSubscriptions.groupId, groupId)),
     db.delete(calendarFeeds).where(eq(calendarFeeds.groupId, groupId)),
     db.delete(attendance).where(sql`${attendance.memberId} IN (SELECT id FROM members WHERE group_id=${groupId})`),
+    db.delete(passwordResets).where(sql`${passwordResets.accountId} IN (SELECT id FROM members WHERE group_id=${groupId})`),
     db.delete(members).where(eq(members.groupId, groupId)),
     db.delete(groups).where(eq(groups.id, groupId)),
   ] as const;
@@ -407,8 +407,8 @@ async function buildSnapshot(accountId: string | null) {
       inviteCode: me.role === "member" ? null : group!.inviteCode,
     },
     members: team,
-    // Sync bases stay server-side; JSON drops undefined fields.
-    items: entries.map((item) => ({ ...item, sourceData: undefined })),
+    // Sync state stays server-side; JSON drops undefined fields.
+    items: entries.map((item) => ({ ...item, sourceData: undefined, subscriptionId: undefined })),
     attendance: responses,
     subscriptions: feeds.map(({ id, name, url, lastSyncAt, lastOk, lastMessage }) => ({ id, name, host: new URL(url).hostname, lastSyncAt, lastOk, lastMessage })),
     calendarFeed: calendarFeed ?? null,
@@ -462,22 +462,24 @@ async function signIn(
   if (input.action === "resetPassword") {
     const invalid = new HttpError(400, "Invalid or expired reset code");
     if (!account) throw invalid;
+    const tokenHash = await sha256Hex(normalizeResetCode(input.code));
     const reset = await db
       .select()
       .from(passwordResets)
-      .where(
-        and(
-          eq(passwordResets.tokenHash, await sha256Hex(normalizeResetCode(input.code))),
-          eq(passwordResets.accountId, account.id),
-        ),
-      )
+      .where(and(eq(passwordResets.tokenHash, tokenHash), eq(passwordResets.accountId, account.id)))
       .get();
     if (!reset || reset.expiresAt <= Date.now()) throw invalid;
-    await db.batch([
-      db.update(accounts).set({ passwordHash: await hash(input.password, 12) }).where(eq(accounts.id, account.id)),
-      db.delete(passwordResets).where(eq(passwordResets.accountId, account.id)),
-      db.delete(sessions).where(eq(sessions.accountId, account.id)),
+    const passwordHash = await hash(input.password, 12);
+    // Hashing is slow enough for the code to be used or revoked meanwhile, so every statement
+    // checks it again. Deleting it last lets exactly one request change the password.
+    const usable = sql`EXISTS (SELECT 1 FROM password_resets r WHERE r.token_hash=${tokenHash}
+      AND r.account_id=${account.id} AND r.expires_at>${Date.now()})`;
+    const [changed] = await db.batch([
+      db.update(accounts).set({ passwordHash }).where(and(eq(accounts.id, account.id), usable)).returning({ id: accounts.id }),
+      db.delete(sessions).where(and(eq(sessions.accountId, account.id), usable)),
+      db.delete(passwordResets).where(and(eq(passwordResets.accountId, account.id), usable)),
     ]);
+    if (!changed.length) throw invalid;
     logSecurityEvent("password_reset", { account: account.id, network: net });
     return signedIn(account.id, request);
   }
@@ -614,9 +616,10 @@ async function manageSubscription(
     }
   }
   const unsubscribe = db.delete(calendarSubscriptions).where(eq(calendarSubscriptions.id, subscription.id));
-  // Removal mirrors batch undo: edited, reassigned or RSVP'd meetings stay.
+  // Like a sync, this removes only meetings the subscription tracks; edited, reassigned or RSVP'd ones stay.
   const removal = db.delete(items).where(and(
-    eq(items.groupId, me.groupId), eq(items.importedBy, me.id), eq(items.ownerId, me.id), eq(items.sourceName, subscription.name),
+    eq(items.groupId, me.groupId), eq(items.subscriptionId, subscription.id), eq(items.ownerId, me.id),
+    ...IMPORT_DEFAULT_KEYS.map((key) => sql`${items[key]} = ${IMPORT_DEFAULTS[key]}`),
     sql`${items.sourceData} != '' AND json_extract(${items.sourceData}, '$.fields.title') = ${items.title}
       AND json_extract(${items.sourceData}, '$.fields.date') = ${items.date} AND json_extract(${items.sourceData}, '$.fields.endDate') = ${items.endDate}
       AND json_extract(${items.sourceData}, '$.fields.allDay') = ${items.allDay} AND json_extract(${items.sourceData}, '$.fields.time') = ${items.time} AND json_extract(${items.sourceData}, '$.fields.endTime') = ${items.endTime}
@@ -684,7 +687,7 @@ async function importCalendar(
   if (unique.size > 100) throw new HttpError(400, "Import at most 100 events at a time");
   await assertLabRoom(me.groupId, unique.size);
   const batch = crypto.randomUUID();
-  const inserts = [...unique.values()].map((event) => db.insert(items).values({ id: event.id, title: event.title, date: event.date, endDate: event.endDate, allDay: event.allDay, sourceName: input.sourceName, sourceData: sourceDataFor(event), importBatch: batch, importedBy: me.id, time: event.time, endTime: event.endTime, description: event.description, location: event.location, groupId: me.groupId, ownerId: me.id, type: "meeting" as const, cycle: "week" as const, status: "todo" as const, priority: "normal" as const, version: 1 }).onConflictDoNothing().returning({ id: items.id }));
+  const inserts = [...unique.values()].map((event) => db.insert(items).values({ ...IMPORT_DEFAULTS, id: event.id, title: event.title, date: event.date, endDate: event.endDate, allDay: event.allDay, sourceName: input.sourceName, sourceData: sourceDataFor(event), importBatch: batch, importedBy: me.id, time: event.time, endTime: event.endTime, description: event.description, location: event.location, groupId: me.groupId, ownerId: me.id }).onConflictDoNothing().returning({ id: items.id }));
   const saved = inserts.length ? await db.batch(inserts as [typeof inserts[number], ...typeof inserts[number][]]) : [];
   const count = saved.reduce((sum, rows) => sum + rows.length, 0);
   return jsonResponse({ ...(await buildSnapshot(me.id)), notice: `Imported ${count} meetings; ${selected.size - count} skipped.` });
@@ -714,6 +717,13 @@ async function pcBookingConflict(groupId: string, item: Action<"saveItem">["item
   return new HttpError(409, booking
     ? `${booking.name} has already booked the lab PC for ${booking.date} ${itemTimeLabel({ ...booking, type: "lab_pc", allDay: false })}. Choose another time.`
     : "This time slot changed while you were booking. Please try again.");
+}
+
+/** Inserts an item only when `condition` still holds inside the transaction. */
+function insertItemIf(row: typeof items.$inferInsert, condition: SQL) {
+  const values = Object.entries(getTableColumns(items)).map(([key, column]) =>
+    sql.param(row[key as keyof typeof row] ?? column.default, column));
+  return getDb().insert(items).select(sql`SELECT ${sql.join(values, sql`, `)} WHERE ${condition}`);
 }
 
 /** Creates or updates an item and its repeat series. Returns a notice when a series changed. */
@@ -773,14 +783,67 @@ async function saveItem(input: Action<"saveItem">, me: LabMember) {
     );
   // The saved item is the first occurrence; every later date is a new item.
   const newDates = existing ? dates.slice(1) : dates;
-  if (newDates.length) await assertLabRoom(me.groupId, newDates.length);
+  // Like "this and following events": later occurrences of the old rule are
+  // replaced; earlier ones keep their rule, now ending before this item.
+  const sameSeries = rebuild && existing?.seriesId
+    ? and(
+        eq(items.groupId, me.groupId),
+        eq(items.seriesId, existing.seriesId),
+        ne(items.id, existing.id),
+        me.role === "member" ? eq(items.ownerId, me.id) : undefined,
+      )
+    : undefined;
+  const replacing = existing && sameSeries
+    ? await db.$count(items, and(sameSeries, gt(items.date, existing.date)))
+    : 0;
+  if (newDates.length > replacing)
+    await assertLabRoom(me.groupId, newDates.length - replacing);
   const series = {
     seriesId: repeat ? existing?.seriesId || crypto.randomUUID() : "",
     repeatEvery: repeat?.every ?? ("" as const),
     repeatUntil: repeat?.until ?? "",
   };
-  if (existing) {
-    const changed = await db
+  const rows = newDates.map((date) => ({
+    ...fields,
+    ...series,
+    date,
+    endDate: fields.endDate
+      ? shiftDate(fields.endDate, daysBetween(fields.date, date))
+      : "",
+    id: crypto.randomUUID(),
+    groupId: me.groupId,
+  }));
+  if (!existing) {
+    const inserts = rows.map((row) => db.insert(items).values(row));
+    await db.batch(
+      inserts as [(typeof inserts)[number], ...(typeof inserts)[number][]],
+    );
+    return rows.length > 1 ? `Created ${rows.length} repeating items` : "";
+  }
+
+  // One D1 transaction. Every statement requires the version the member edited
+  // and the item itself is saved last, because that bumps the version. A
+  // conflict or a failure therefore leaves the whole series as it was.
+  const unchanged = sql`EXISTS (SELECT 1 FROM items edited WHERE edited.id=${existing.id} AND edited.version=${version ?? 0})`;
+  const replacement = sameSeries
+    ? [
+        db
+          .delete(items)
+          .where(and(sameSeries, gt(items.date, existing.date), unchanged))
+          .returning({ id: items.id }),
+        db
+          .update(items)
+          .set({
+            repeatUntil: shiftDate(existing.date, -1),
+            version: sql`${items.version} + 1`,
+          })
+          .where(and(sameSeries, lt(items.date, existing.date), unchanged)),
+      ]
+    : [];
+  const results = (await db.batch([
+    ...replacement,
+    ...rows.map((row) => insertItemIf(row, unchanged)),
+    db
       .update(items)
       .set({
         ...fields,
@@ -788,60 +851,19 @@ async function saveItem(input: Action<"saveItem">, me: LabMember) {
         version: sql`${items.version} + 1`,
       })
       .where(and(eq(items.id, existing.id), eq(items.version, version ?? 0)))
-      .returning();
-    if (!changed.length)
-      throw new HttpError(
-        409,
-        "Item was updated by another member. Refresh and try again.",
-      );
-  }
-  const inserts = newDates.map((date) =>
-    db.insert(items).values({
-      ...fields,
-      ...series,
-      date,
-      endDate: fields.endDate
-        ? shiftDate(fields.endDate, daysBetween(fields.date, date))
-        : "",
-      id: crypto.randomUUID(),
-      groupId: me.groupId,
-    }),
-  );
-  let replaced = 0;
-  if (rebuild && existing?.seriesId) {
-    // Like "this and following events": later occurrences of the old rule
-    // are replaced; earlier ones keep their rule, now ending before this item.
-    const sameSeries = and(
-      eq(items.groupId, me.groupId),
-      eq(items.seriesId, existing.seriesId),
-      ne(items.id, existing.id),
-      me.role === "member" ? eq(items.ownerId, me.id) : undefined,
+      .returning({ id: items.id }),
+  ] as unknown as Parameters<typeof db.batch>[0])) as unknown as { id: string }[][];
+  if (!results.at(-1)!.length)
+    throw new HttpError(
+      409,
+      "Item was updated by another member. Refresh and try again.",
     );
-    const [removed] = await db.batch([
-      db
-        .delete(items)
-        .where(and(sameSeries, gt(items.date, existing.date)))
-        .returning({ id: items.id }),
-      db
-        .update(items)
-        .set({
-          repeatUntil: shiftDate(existing.date, -1),
-          version: sql`${items.version} + 1`,
-        })
-        .where(and(sameSeries, lt(items.date, existing.date))),
-      ...inserts,
-    ]);
-    replaced = removed.length;
-  } else if (inserts.length) {
-    await db.batch(
-      inserts as [(typeof inserts)[number], ...(typeof inserts)[number][]],
-    );
-  }
+  const replaced = sameSeries ? results[0].length : 0;
   if (replaced)
-    return newDates.length
-      ? `Repeat updated: replaced ${replaced} later items with ${newDates.length}`
+    return rows.length
+      ? `Repeat updated: replaced ${replaced} later items with ${rows.length}`
       : `Repeat updated: removed ${replaced} later items`;
-  return dates.length > 1 ? `Created ${newDates.length} repeating items` : "";
+  return rows.length ? `Created ${rows.length} repeating items` : "";
 }
 
 export async function GET(request: Request) {
