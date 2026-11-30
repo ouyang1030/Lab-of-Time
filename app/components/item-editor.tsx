@@ -1,5 +1,5 @@
 "use client";
-import { itemTimeLabel, lastItemDate } from "@/lib/item-dates";
+import { changeItemType, itemTimeLabel, lastItemDate } from "@/lib/item-dates";
 import {
   REPEAT_LABELS,
   daysBetween,
@@ -13,6 +13,7 @@ import {
   CheckSquare,
   ChevronsUpDown,
   Flag,
+  Monitor,
   Trash2,
   Video,
 } from "lucide-react";
@@ -28,7 +29,7 @@ import {
   type Rsvp,
 } from "@/lib/model";
 
-const TYPE_ICONS = { task: CheckSquare, meeting: Video, milestone: Flag };
+const TYPE_ICONS = { task: CheckSquare, meeting: Video, milestone: Flag, lab_pc: Monitor };
 const longDate = (date: string) =>
   new Date(`${date}T12:00:00`).toLocaleDateString("en-US", {
     month: "short",
@@ -68,6 +69,8 @@ export default function ItemEditor({
 }) {
   const hasNotes = !!(item.description || item.url);
   const [draft, setDraft] = useState(item);
+  const [beforeBooking, setBeforeBooking] = useState<Item | null>(null);
+  const isPcBooking = draft.type === "lab_pc";
   const savedRepeat = item.repeatEvery || "never";
   const [repeatEvery, setRepeatEvery] = useState<RepeatEvery | "never">(
     savedRepeat,
@@ -88,20 +91,23 @@ export default function ItemEditor({
   // All-day end dates are stored exclusive; the form always shows the last day.
   const endDay = draft.allDay ? lastItemDate(draft) : draft.endDate || draft.date;
   const repeat =
-    repeatEvery === "never" ? null : { every: repeatEvery, until: repeatUntil };
+    isPcBooking || repeatEvery === "never" ? null : { every: repeatEvery, until: repeatUntil };
   const repeatChanged =
     repeatEvery !== savedRepeat || (!!repeat && repeatUntil !== item.repeatUntil);
   const changed =
     repeatChanged || JSON.stringify(draft) !== JSON.stringify(item);
   const TypeIcon = TYPE_ICONS[draft.type];
+  const heading = isPcBooking
+    ? (item.id ? "Booking details" : "Book the lab PC")
+    : (item.id ? "Item Info" : "New Item");
   const foldDates = () => setDateOpen(false);
   return (
     <Dialog
-      title={item.id ? "Item Info" : "New Item"}
+      title={heading}
       onClose={onClose}
       head={
         <span className="editor-heading">
-          {item.id ? "Item Info" : "New Item"}
+          {heading}
         </span>
       }
     >
@@ -122,11 +128,11 @@ export default function ItemEditor({
           <div className="editor-line">
             <input
               className="editor-title"
-              aria-label="Title"
+              aria-label={isPcBooking ? "Purpose (optional)" : "Title"}
               autoFocus={!item.id}
-              required
+              required={!isPcBooking}
               maxLength={100}
-              placeholder="New Item"
+              placeholder={isPcBooking ? "Purpose (optional)" : "New Item"}
               value={draft.title}
               disabled={!editable}
               onChange={(e) => update("title", e.target.value)}
@@ -141,15 +147,14 @@ export default function ItemEditor({
                 disabled={!editable}
                 onChange={(e) => {
                   const type = e.target.value as Item["type"];
-                  setDraft((current) => {
-                    if (type === "milestone")
-                      return { ...current, type, time: current.endTime || current.time, endTime: "" };
-                    const endTime = current.type === "milestone" ? "" : current.endTime;
-                    return { ...current, type, endTime: type === "meeting" && !endTime ? current.time : endTime };
-                  });
+                  if (type === "lab_pc") {
+                    setBeforeBooking(draft);
+                    setDateOpen(true);
+                  }
+                  setDraft(changeItemType(draft, type, beforeBooking));
                 }}
               >
-                {Object.entries(TYPE_LABELS).map(([value, label]) => (
+                {Object.entries(TYPE_LABELS).filter(([value]) => value !== "lab_pc" || (!item.seriesId && !item.sourceName)).map(([value, label]) => (
                   <option value={value} key={value}>
                     {label}
                   </option>
@@ -171,23 +176,25 @@ export default function ItemEditor({
         </div>
         {dateOpen ? (
           <div className="editor-card editor-grid">
-            <Row label="All Day">
-              <input
-                type="checkbox"
-                className="editor-check"
-                aria-label="All day"
-                checked={draft.allDay}
-                disabled={!editable}
-                onChange={(e) => {
-                  const allDay = e.target.checked;
-                  setDraft((current) => ({
-                    ...current,
-                    allDay,
-                    endDate: allDay ? shiftDate(endDay, 1) : endDay,
-                  }));
-                }}
-              />
-            </Row>
+            {!isPcBooking && (
+              <Row label="All Day">
+                <input
+                  type="checkbox"
+                  className="editor-check"
+                  aria-label="All day"
+                  checked={draft.allDay}
+                  disabled={!editable}
+                  onChange={(e) => {
+                    const allDay = e.target.checked;
+                    setDraft((current) => ({
+                      ...current,
+                      allDay,
+                      endDate: allDay ? shiftDate(endDay, 1) : endDay,
+                    }));
+                  }}
+                />
+              </Row>
+            )}
             <Row label="Starts">
               <input
                 type="date"
@@ -261,90 +268,94 @@ export default function ItemEditor({
           </button>
         )}
         <div className="editor-card editor-grid">
-          <Row label="Cycle">
-            <select
-              aria-label="Cycle"
-              disabled={!editable}
-              value={draft.cycle}
-              onChange={(e) => update("cycle", e.target.value as Item["cycle"])}
-            >
-              {Object.entries(CYCLE_LABELS).map(([value, label]) => (
-                <option value={value} key={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </Row>
-          <Row label="Repeat">
-            <select
-              aria-label="Repeat"
-              disabled={!editable}
-              value={repeatEvery}
-              onChange={(e) => {
-                const every = e.target.value as RepeatEvery | "never";
-                setRepeatEvery(every);
-                if (every !== "never" && !repeatUntil)
-                  setRepeatUntil(shiftDate(draft.date, 28));
-              }}
-            >
-              <option value="never">Never</option>
-              {Object.entries(REPEAT_LABELS).map(([value, label]) => (
-                <option value={value} key={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
-            {item.seriesId && repeatChanged && (
-              <small className="editor-hint">
-                Replaces the later repeats of this item
-              </small>
-            )}
-          </Row>
-          {repeat && (
-            <Row label="End Repeat">
-              <input
-                type="date"
-                aria-label="End repeat"
-                required
-                disabled={!editable}
-                min={draft.date}
-                value={repeatUntil}
-                onChange={(e) => setRepeatUntil(e.target.value)}
-              />
-            </Row>
+          {!isPcBooking && (
+            <>
+              <Row label="Cycle">
+                <select
+                  aria-label="Cycle"
+                  disabled={!editable}
+                  value={draft.cycle}
+                  onChange={(e) => update("cycle", e.target.value as Item["cycle"])}
+                >
+                  {Object.entries(CYCLE_LABELS).map(([value, label]) => (
+                    <option value={value} key={value}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </Row>
+              <Row label="Repeat">
+                <select
+                  aria-label="Repeat"
+                  disabled={!editable}
+                  value={repeatEvery}
+                  onChange={(e) => {
+                    const every = e.target.value as RepeatEvery | "never";
+                    setRepeatEvery(every);
+                    if (every !== "never" && !repeatUntil)
+                      setRepeatUntil(shiftDate(draft.date, 28));
+                  }}
+                >
+                  <option value="never">Never</option>
+                  {Object.entries(REPEAT_LABELS).map(([value, label]) => (
+                    <option value={value} key={value}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+                {item.seriesId && repeatChanged && (
+                  <small className="editor-hint">
+                    Replaces the later repeats of this item
+                  </small>
+                )}
+              </Row>
+              {repeat && (
+                <Row label="End Repeat">
+                  <input
+                    type="date"
+                    aria-label="End repeat"
+                    required
+                    disabled={!editable}
+                    min={draft.date}
+                    value={repeatUntil}
+                    onChange={(e) => setRepeatUntil(e.target.value)}
+                  />
+                </Row>
+              )}
+              <Row label="Status">
+                <select
+                  aria-label="Status"
+                  disabled={!editable}
+                  value={draft.status}
+                  onChange={(e) =>
+                    update("status", e.target.value as Item["status"])
+                  }
+                >
+                  {Object.entries(STATUS_LABELS).map(([value, label]) => (
+                    <option value={value} key={value}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </Row>
+              <Row label="Priority">
+                <select
+                  aria-label="Priority"
+                  disabled={!editable}
+                  value={draft.priority}
+                  onChange={(e) =>
+                    update("priority", e.target.value as Item["priority"])
+                  }
+                >
+                  <option value="normal">Normal</option>
+                  <option value="high">High</option>
+                </select>
+              </Row>
+            </>
           )}
-          <Row label="Status">
+          <Row label={isPcBooking ? "Booked by" : "Assignee"}>
             <select
-              aria-label="Status"
-              disabled={!editable}
-              value={draft.status}
-              onChange={(e) =>
-                update("status", e.target.value as Item["status"])
-              }
-            >
-              {Object.entries(STATUS_LABELS).map(([value, label]) => (
-                <option value={value} key={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </Row>
-          <Row label="Priority">
-            <select
-              aria-label="Priority"
-              disabled={!editable}
-              value={draft.priority}
-              onChange={(e) =>
-                update("priority", e.target.value as Item["priority"])
-              }
-            >
-              <option value="normal">Normal</option>
-              <option value="high">High</option>
-            </select>
-          </Row>
-          <Row label="Assignee">
-            <select
-              aria-label="Assignee"
+              aria-label={isPcBooking ? "Booked by" : "Assignee"}
               value={draft.ownerId}
               disabled={!editable || me?.role === "member"}
               onChange={(e) => update("ownerId", e.target.value)}
@@ -397,7 +408,7 @@ export default function ItemEditor({
             </button>
           )
         )}
-        {item.type === "meeting" && item.id && me && (
+        {item.type === "meeting" && draft.type === "meeting" && item.id && me && (
           <div className="attendance-box">
             <label className="attendance-reply">
               <Avatar member={me} small />
@@ -446,7 +457,7 @@ export default function ItemEditor({
                 }}
               >
                 <Trash2 size={15} />
-                {confirmDelete ? "Confirm" : "Delete"}
+                {item.type === "lab_pc" ? (confirmDelete ? "Confirm cancellation" : "Cancel booking") : (confirmDelete ? "Confirm" : "Delete")}
               </button>
             )}
             <div className="spacer" />
@@ -456,6 +467,7 @@ export default function ItemEditor({
                 className="button"
                 onClick={() => {
                   setDraft(item);
+                  setBeforeBooking(null);
                   setRepeatEvery(savedRepeat);
                   setRepeatUntil(item.repeatUntil);
                 }}
@@ -464,7 +476,7 @@ export default function ItemEditor({
               </button>
             )}
             <button type="submit" className="button primary" disabled={busy}>
-              {busy ? "Saving…" : item.id ? "Apply" : "Create"}
+              {isPcBooking ? (busy ? "Saving…" : item.id ? "Save booking" : "Book") : (busy ? "Saving…" : item.id ? "Apply" : "Create")}
             </button>
           </div>
         )}

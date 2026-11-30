@@ -1,7 +1,7 @@
 "use client";
 import { createContext, useContext, useEffect, useRef } from "react";
 import { X } from "lucide-react";
-export const FeedbackContext = createContext("");
+export const FeedbackContext = createContext({ error: "", clearError: () => {} });
 export default function Dialog({
   title,
   children,
@@ -17,7 +17,9 @@ export default function Dialog({
   head?: React.ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
-  const error = useContext(FeedbackContext);
+  const { error, clearError } = useContext(FeedbackContext);
+  // An error from an earlier action does not belong in a newly opened dialog.
+  useEffect(() => clearError(), [clearError]);
   useEffect(() => {
     const dialog = ref.current!;
     dialog.showModal();

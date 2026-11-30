@@ -1,6 +1,6 @@
 import { overlapsDates, itemTimeLabel, lastItemDate } from "@/lib/item-dates";
 import EventPreview from "./event-preview";
-import { CalendarDays, Flag, Plus, Check, Video } from "lucide-react";
+import { CalendarDays, Flag, Plus, Check, Video, Monitor } from "lucide-react";
 import {
   addDays,
   dateKey,
@@ -62,6 +62,7 @@ export function EventPill({
   item,
   color = "blue",
   owner,
+  finished,
   onSelect,
   onToggleDone,
   connectLeft,
@@ -71,6 +72,7 @@ export function EventPill({
   item: Item;
   color?: MemberColor;
   owner?: string;
+  finished: boolean;
   onSelect: (item: Item) => void;
   /** Omitted when the viewer may not change this item's status. */
   onToggleDone?: (item: Item) => void;
@@ -100,7 +102,7 @@ export function EventPill({
     multiDay && item.allDay ? "all-day-span" : "",
     item.priority === "high" && isLastDay ? "priority-fold" : "",
     `color-${color}`,
-    item.status === "done" ? "completed" : "",
+    finished ? "completed" : "",
     onToggleDone ? "can-complete" : "",
     connectLeft ? "connect-left" : "",
     connectRight ? "connect-right" : "",
@@ -124,8 +126,10 @@ export function EventPill({
         title={`${itemTimeLabel(item)} ${item.title}`}
       >
         {isFirstDay && (
-          item.status === "done" ? (
+          finished ? (
             <Check size={11} />
+          ) : item.type === "lab_pc" ? (
+            <Monitor size={11} />
           ) : multiDay && item.allDay ? (
             <CalendarDays size={11} />
           ) : item.type === "milestone" ? (
@@ -232,6 +236,7 @@ export default function Calendar({
   members,
   selected,
   today,
+  isFinished,
   onDay,
   onSelect,
   canComplete,
@@ -245,6 +250,7 @@ export default function Calendar({
   members: Member[];
   selected: string;
   today: string;
+  isFinished: (item: Item) => boolean;
   onDay: (date: string) => void;
   onSelect: (item: Item) => void;
   canComplete: (item: Item) => boolean;
@@ -359,6 +365,7 @@ export default function Calendar({
                           item={slotItem.item}
                           color={memberColor(slotItem.item.ownerId)}
                           owner={ownerName(slotItem.item.ownerId)}
+                          finished={isFinished(slotItem.item)}
                           onSelect={onSelect}
                           onToggleDone={
                             canComplete(slotItem.item) ? onToggleDone : undefined
@@ -384,14 +391,14 @@ export default function Calendar({
                       >
                         <button
                           aria-label={item.priority === "high" ? `${item.title}, high priority` : undefined}
-                          className={`week-event ${item.priority === "high" ? "priority-fold" : ""} ${item.type} color-${memberColor(item.ownerId)} ${item.status === "done" ? "completed" : ""}`}
+                          className={`week-event ${item.priority === "high" ? "priority-fold" : ""} ${item.type} color-${memberColor(item.ownerId)} ${isFinished(item) ? "completed" : ""}`}
                           onClick={() => onSelect(item)}
                         >
                           <time>{itemTimeLabel(item)}</time>
                           <strong>{item.title}</strong>
                           <span>
-                            {TYPE_LABELS[item.type]}
-                            {item.status === "done" ? " · Done" : ""}
+                            {item.type === "lab_pc" && !isFinished(item) && <Monitor size={11} />} {TYPE_LABELS[item.type]}
+                            {isFinished(item) ? " · Done" : ""}
                           </span>
                         </button>
                         {canComplete(item) && (

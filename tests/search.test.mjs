@@ -16,3 +16,9 @@ test('Empty input and normalized full-width characters behave consistently', () 
   assert.equal(matchesSearch(item, members, '   '), true);
   assert.equal(matchesSearch(item, members, '３０２'), true);
 });
+test('Bookings match their visible details, not hidden status, priority or type id', () => {
+  const booking = { ...item, title: 'PC Booking', description: '', location: '', type: 'lab_pc', priority: 'normal' };
+  for (const query of ['pc booking', 'ada', '2027-02-10']) assert.equal(matchesSearch(booking, members, query), true);
+  for (const query of ['todo', 'normal', 'lab', 'lab_pc']) assert.equal(matchesSearch(booking, members, query), false);
+  assert.equal(matchesSearch(item, members, 'meeting todo high'), true);
+});

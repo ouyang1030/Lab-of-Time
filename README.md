@@ -1,12 +1,13 @@
 # <img src="public/logo.png" alt="" height="36" align="top"> Lab of Time
 
-Shared research calendar for a lab: tasks, meetings and milestones on weekly, monthly, quarterly and yearly cycles. Runs on Cloudflare Workers with D1.
+Shared research calendar for a lab with tasks, meetings, milestones and shared PC bookings. Runs on Cloudflare Workers with D1.
 
 ## Features
 
 - **Calendar**: week, month, quarter and year views (Monday-start, Europe/Vienna time), filters by member and type, search, hover previews, one-click completion.
 - **Items**: Mac Calendar–style editor with location, all-day and multi-day dates, repeats (daily to yearly, up to 100 items; changing the rule replaces the later occurrences instead of adding to them), cycle, status, priority, assignee, notes and a URL.
 - **Meetings**: time ranges and Attend / Decline responses.
+- **Shared PC bookings**: select **PC Booking** to reserve the lab’s shared computer. One-off bookings can span midnight. D1 rejects overlapping bookings in the same lab and permits back-to-back slots. Calendar tags turn grey and struck through, like done items, once a booking ends.
 - **Import & subscribe**: ICS files or public HTTPS / `webcal://` feeds (Google, Outlook, Apple, university calendars). Subscriptions sync every 12 hours or on demand, keep local edits, and can be undone per batch.
 - **Subscribe & export**: each member can create one secret subscription link (`https://…/api/calendar/<token>.ics`, or `webcal://` for Apple Calendar) for Google Calendar, Apple Calendar or Outlook, showing either *My items* (assigned items and accepted meetings) or the *Whole lab*. The scope can be changed without changing the link. Feeds cover items from the past 90 days onward and leave out events the member imported from other calendars, so those do not appear twice. Calendar apps decide how often they refresh (Google can take up to a day), and subscriptions are read-only. The current period, with filters applied, can still be downloaded as `lab-of-time.ics`.
 - **Labs & roles**: email/password accounts; after signing up, a user creates a lab or joins one with an invite code.
@@ -17,7 +18,7 @@ Shared research calendar for a lab: tasks, meetings and milestones on weekly, mo
 | Admin | Edit all lab items, manage invite codes, leave the lab |
 | Member | Edit own items, view the lab schedule, RSVP, leave the lab |
 
-Member cards keep role and activation controls in the footer; the **···** menu contains reset codes, ownership transfer and removal. Removing or leaving a lab keeps the account and transfers all owned items (including completed work) to the owner in one transaction. Meeting responses, calendar subscriptions and outstanding lab-issued reset codes are removed. Departed members can create or join another lab. Owners must transfer ownership or dissolve the lab before leaving.
+Member cards keep role and activation controls in the footer; the **···** menu contains reset codes, ownership transfer and removal. Removing or leaving a lab keeps the account and cancels their current and upcoming PC bookings and transfers all their other items (including completed work and past bookings) to the owner in one transaction. Meeting responses, calendar subscriptions and outstanding lab-issued reset codes are removed. Departed members can create or join another lab. Owners must transfer ownership or dissolve the lab before leaving.
 
 ## Local development
 

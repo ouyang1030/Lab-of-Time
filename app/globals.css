@@ -954,6 +954,7 @@ button.lab-name:focus-visible,
 }
 .calendar-footer > div {
   display: flex;
+  flex-wrap: wrap;
   gap: 13px;
 }
 .calendar-footer > div > span {
@@ -1217,6 +1218,11 @@ button.lab-name:focus-visible,
   font-size: 8px;
   color: #999;
 }
+.week-event.lab_pc span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
 .week-event.meeting {
   background: #f6f6f6;
   border-left-style: dashed;
@@ -1314,6 +1320,10 @@ button.lab-name:focus-visible,
 }
 .dot.milestone {
   background: #333;
+}
+.dot.lab_pc {
+  width: 6px;
+  border-radius: 1px;
 }
 .quarter-events {
   border-top: 1px solid #eee;
@@ -3411,7 +3421,7 @@ button.role-badge:focus-visible,
   right: 8px;
   margin-top: 0;
 }
-.event-preview-wrap.can-complete > .week-event {
+.event-preview-wrap > .week-event {
   width: 100%;
 }
 .event-preview-wrap.can-complete:hover > .week-event > time {
@@ -3437,6 +3447,24 @@ button.role-badge:focus-visible,
 .week-event.completed[class*="color-"] time,
 .week-event.completed[class*="color-"] span {
   color: #a3a3a3;
+}
+/* PC bookings use a slashed bar as wide as the other types' bars. Connected later
+   days have no bar. This follows .completed, whose background would remove it. */
+.event-pill.lab_pc:not(.connect-left),
+.week-event.lab_pc[class*="color-"],
+.agenda-item.lab_pc[class*="color-"] {
+  --bar-width: 2px;
+  border-left-color: transparent;
+  background-image: repeating-linear-gradient(135deg, var(--bar-color, var(--member-accent)) 0 1.5px, transparent 1.5px 4px);
+  background-origin: border-box;
+  background-size: var(--bar-width) 100%;
+  background-repeat: no-repeat;
+}
+.agenda-item.lab_pc[class*="color-"] {
+  --bar-width: 3px;
+}
+.lab_pc.completed {
+  --bar-color: #cfcfcf;
 }
 .event-preview{max-height:calc(100vh - 16px);overflow:auto}
 /* Keep an open preview above connected multi-day tags in neighbouring cells */

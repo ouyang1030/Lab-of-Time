@@ -7,7 +7,8 @@ import { and, eq, gt, lt, ne, sql } from "drizzle-orm";
 import { z, ZodError } from "zod";
 import { getDb } from "@/db";
 import { groups, members, items, attendance, accounts, sessions, passwordResets, calendarSubscriptions, calendarFeeds } from "@/db/schema";
-import { FEED_SCOPES, FEED_SCOPE_LABELS, MEMBER_COLORS, type MemberColor, canEdit } from "@/lib/model";
+import { FEED_SCOPES, FEED_SCOPE_LABELS, ITEM_TYPES, TYPE_LABELS, MEMBER_COLORS, type MemberColor, canEdit } from "@/lib/model";
+import { itemTimeLabel, viennaDateTime } from "@/lib/item-dates";
 import { countAttempt, sha256Hex } from "@/lib/server-security";
 import { validDate } from "@/lib/calendar";
 import { REPEAT_LABELS, MAX_REPEAT_ITEMS, repeatDates, daysBetween, shiftDate, type RepeatEvery } from "@/lib/repeat";
@@ -55,8 +56,8 @@ const memberColor = z.enum(Object.keys(MEMBER_COLORS) as [MemberColor, ...Member
 const itemSchema = z
   .object({
     id: z.string().optional(),
-    title: shortText,
-    type: z.enum(["task", "meeting", "milestone"]),
+    title: z.string().trim().max(100),
+    type: z.enum(ITEM_TYPES),
     ownerId: z.string().min(1),
     date: z.string().refine(validDate, "Please select a valid date"),
     time,
@@ -70,6 +71,11 @@ const itemSchema = z
     location: z.string().max(200),
     url: webUrl.default(""),
     version: z.number().int().positive().optional(),
+  })
+  .refine((item) => item.type === "lab_pc" || !!item.title, { message: "Please enter a title" })
+  .refine((item) => item.type !== "lab_pc" || (!item.allDay && !!item.endTime &&
+    (item.endDate || item.date) + item.endTime > item.date + item.time), {
+    message: "Enter a start and end time. The booking must end after it starts.",
   })
   .refine((item) => item.type !== "meeting" || !!item.endTime, { message: "Please select an end time" })
   .refine((item) => item.allDay ? item.endDate > item.date : ((item.endDate || item.date) >= item.date && (item.type === "milestone" || !item.endTime || `${item.endDate || item.date}${item.endTime}` >= `${item.date}${item.time}`)), {
@@ -276,6 +282,10 @@ function labDeletion(groupId: string) {
 }
 
 /** Hand over shared work and remove only the membership, in one D1 transaction. */
+/** Matches PC bookings that end after this Europe/Vienna date and time. */
+const bookingEndsAfter = (date: string, time: string) =>
+  sql`(COALESCE(NULLIF(${items.endDate}, ''), ${items.date}), ${items.endTime}) > (${date}, ${time})`;
+
 async function leaveMembership(input: Action<"removeMember" | "leaveGroup">, me: LabMember) {
   const removing = input.action === "removeMember";
   if (removing && me.role !== "owner")
@@ -297,7 +307,13 @@ async function leaveMembership(input: Action<"removeMember" | "leaveGroup">, me:
     WHERE o.id=${owner.id} AND o.group_id=${me.groupId} AND o.role='owner' AND o.active=1
     AND t.id=${target.id} AND t.role!='owner'
     AND ${removing ? sql`o.id=${me.id}` : sql`t.id=${me.id} AND t.active=1`})`;
+  const now = viennaDateTime(new Date());
   const results = await db.batch([
+    // Free the shared PC; everything else, including past bookings, goes to the owner.
+    db.delete(items).where(and(
+      eq(items.groupId, me.groupId), eq(items.ownerId, target.id), eq(items.type, "lab_pc"),
+      bookingEndsAfter(now.date, now.time), permitted,
+    )),
     db.update(items).set({ ownerId: owner.id, version: sql`${items.version} + 1` })
       .where(and(eq(items.groupId, me.groupId), eq(items.ownerId, target.id), permitted)),
     db.delete(attendance).where(and(eq(attendance.memberId, target.id), permitted)),
@@ -308,7 +324,7 @@ async function leaveMembership(input: Action<"removeMember" | "leaveGroup">, me:
     db.delete(passwordResets).where(and(eq(passwordResets.accountId, target.id), permitted)),
     db.delete(members).where(and(eq(members.id, target.id), eq(members.groupId, me.groupId), permitted)).returning({ id: members.id }),
   ]);
-  if (!results[5].length)
+  if (!results[6].length)
     throw new HttpError(409, "Lab membership changed. Refresh and try again.");
   logSecurityEvent(removing ? "member_removed" : "member_left", { by: me.id, target: target.id, lab: me.groupId });
   return jsonResponse(await buildSnapshot(me.id));
@@ -674,6 +690,32 @@ async function importCalendar(
   return jsonResponse({ ...(await buildSnapshot(me.id)), notice: `Imported ${count} meetings; ${selected.size - count} skipped.` });
 }
 
+// D1 and Drizzle can each wrap the SQLite trigger error.
+function isPcBookingConflict(error: unknown): boolean {
+  while (error instanceof Error) {
+    if (/^(?:D1_ERROR: )?lab_pc_time_conflict(?:$|:)/.test(error.message)) return true;
+    error = error.cause;
+  }
+  return false;
+}
+
+async function pcBookingConflict(groupId: string, item: Action<"saveItem">["item"]) {
+  const booking = await getDb()
+    .select({ name: members.name, date: items.date, time: items.time, endDate: items.endDate, endTime: items.endTime })
+    .from(items)
+    .innerJoin(members, eq(items.ownerId, members.id))
+    .where(and(
+      eq(items.groupId, groupId), eq(items.type, "lab_pc"), item.id ? ne(items.id, item.id) : undefined,
+      sql`(${items.date}, ${items.time}) < (${item.endDate || item.date}, ${item.endTime})`,
+      bookingEndsAfter(item.date, item.time),
+    ))
+    .orderBy(items.date, items.time)
+    .get();
+  return new HttpError(409, booking
+    ? `${booking.name} has already booked the lab PC for ${booking.date} ${itemTimeLabel({ ...booking, type: "lab_pc", allDay: false })}. Choose another time.`
+    : "This time slot changed while you were booking. Please try again.");
+}
+
 /** Creates or updates an item and its repeat series. Returns a notice when a series changed. */
 async function saveItem(input: Action<"saveItem">, me: LabMember) {
   const db = getDb();
@@ -705,6 +747,13 @@ async function saveItem(input: Action<"saveItem">, me: LabMember) {
   if (existing && !canEdit(me, existing))
     throw new HttpError(403, "Only the assignee or an admin can edit this item");
   const repeat = input.repeat ?? null;
+  if (fields.type === "lab_pc") {
+    if (repeat || existing?.seriesId || existing?.sourceName)
+      throw new HttpError(400, "Create a separate, one-time booking for the lab PC.");
+    if (!fields.title) fields.title = TYPE_LABELS.lab_pc;
+    fields.status = "todo";
+    fields.priority = "normal";
+  }
   // A repeat is an overriding setting: only a changed rule rebuilds the
   // series, so ordinary edits and status toggles touch just this item.
   const rebuild =
@@ -859,7 +908,11 @@ export async function POST(request: Request) {
     }
 
     if (input.action === "saveItem") {
-      const notice = await saveItem(input, me);
+      const notice = await saveItem(input, me).catch(async (error: unknown) => {
+        if (input.item.type === "lab_pc" && isPcBookingConflict(error))
+          throw await pcBookingConflict(me.groupId, input.item);
+        throw error;
+      });
       if (notice)
         return jsonResponse({ ...(await buildSnapshot(me.id)), notice });
     } else if (input.action === "deleteItem" || input.action === "rsvp") {

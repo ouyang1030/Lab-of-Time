@@ -1,6 +1,6 @@
 import ICAL from 'ical.js';
 import { validDate } from './calendar.ts';
-import { overlapsDates } from './item-dates.ts';
+import { overlapsDates, viennaDateTime } from './item-dates.ts';
 export type ImportedEvent = { key: string; uid: string; title: string; date: string; endDate: string; allDay: boolean; time: string; endTime: string; description: string; location: string };
 export type ImportRange = {from:string;to:string};
 export function defaultImportRange(now = new Date()): ImportRange {
@@ -28,13 +28,10 @@ function registerTimezone(id: string) {
   };
   ICAL.TimezoneService.register(zone,id);
 }
-const formatter = new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Vienna',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
 function format(value: ICAL.Time) {
   if(value.isDate) return {date:value.toString().slice(0,10),time:'00:00'};
   if(value.zone.tzid==='floating') return {date:value.toString().slice(0,10),time:value.toString().slice(11,16)};
-  const parts = formatter.formatToParts(value.toJSDate());
-  const p = (name:string) => parts.find(p=>p.type===name)!.value;
-  return {date:`${p('year')}-${p('month')}-${p('day')}`,time:`${p('hour')}:${p('minute')}`};
+  return viennaDateTime(value.toJSDate());
 }
 /** `incomplete` lists UIDs whose events could not be fully read; sync must not treat them as deleted. */
 export function parseCalendar(text: string, range = defaultImportRange()): { events: ImportedEvent[]; warnings: string[]; incomplete: string[] } {

@@ -16,6 +16,7 @@ import {
   Flag,
   Info,
   Menu,
+  Monitor,
   Plus,
   RefreshCw,
   Search,
@@ -34,9 +35,10 @@ import MemberAvatars from "./components/member-avatars";
 import Onboarding from "./components/onboarding";
 import Profile from "./components/profile";
 import type { Repeat } from "@/lib/repeat";
-import { dateKey, navigateDate, parseDate, periodRange } from "@/lib/calendar";
+import { navigateDate, parseDate, periodRange } from "@/lib/calendar";
 import {
   TYPE_LABELS,
+  ITEM_TYPES,
   STATUS_LABELS,
   CYCLE_LABELS,
   ROLE_LABELS,
@@ -48,22 +50,24 @@ import {
   type Snapshot,
   type View,
 } from "@/lib/model";
-import { overlapsDates, itemTimeLabel } from "@/lib/item-dates";
+import { isFinished, overlapsDates, itemTimeLabel, viennaDateTime } from "@/lib/item-dates";
 import CalendarImport from "./components/calendar-import";
 import CalendarExport from "./components/calendar-export";
 
-type Section = "calendar" | "tasks" | "meetings" | "milestones" | "members";
+type Section = "calendar" | "tasks" | "meetings" | "milestones" | "bookings" | "members";
 const TITLES: Record<Section, string> = {
   calendar: "Calendar",
   tasks: "Tasks",
   meetings: "Meetings",
   milestones: "Milestones",
+  bookings: "PC Bookings",
   members: "Members",
 };
 const SECTION_TYPES: Partial<Record<Section, ItemType>> = {
   tasks: "task",
   meetings: "meeting",
   milestones: "milestone",
+  bookings: "lab_pc",
 };
 const VIEWS: Record<View, string> = {
   week: "Week",
@@ -110,12 +114,7 @@ const newItem = (
   repeatUntil: "",
   version: 1,
 });
-const todayInVienna = () =>
-  parseDate(
-    new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Vienna" }).format(
-      new Date(),
-    ),
-  );
+const viennaNow = () => viennaDateTime(new Date());
 const shortDate = (value: string) =>
   parseDate(value).toLocaleDateString("en-US", {
     month: "short",
@@ -133,24 +132,22 @@ export default function ResearchApp({
   const [exportOpen, setExportOpen] = useState(false);
   // A new subscription link's token arrives once; it is kept only while the dialog is open.
   const [feedToken, setFeedToken] = useState("");
-  const [today, setToday] = useState(todayInVienna);
-  const [date, setDate] = useState(todayInVienna);
-  const [selectedDay, setSelectedDay] = useState(() =>
-    dateKey(todayInVienna()),
-  );
+  const [now, setNow] = useState(viennaNow);
+  const [date, setDate] = useState(() => parseDate(now.date));
+  const [selectedDay, setSelectedDay] = useState(now.date);
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [skipOnboarding, setSkipOnboarding] = useState(false);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  // Background refreshes only touch syncError, so a failed action stays readable.
   const [error, setError] = useState("");
+  const [syncError, setSyncError] = useState("");
+  const shownError = error || syncError;
+  const clearError = useCallback(() => setError(""), []);
   const [toast, setToast] = useState("");
   const [view, setView] = useState<View>("month");
   const [section, setSection] = useState<Section>("calendar");
-  const [types, setTypes] = useState<ItemType[]>([
-    "task",
-    "meeting",
-    "milestone",
-  ]);
+  const [types, setTypes] = useState<ItemType[]>([...ITEM_TYPES]);
   const [owner, setOwner] = useState("all");
   const [search, setSearch] = useState("");
   const [editor, setEditor] = useState<Item | null>(null);
@@ -172,10 +169,10 @@ export default function ResearchApp({
       if (!response.ok) throw new Error(result.error);
       if (requestId === sequence.current) {
         setSnapshot(result);
-        setError("");
+        setSyncError("");
       }
     } catch (cause) {
-      if (requestId === sequence.current) setError((cause as Error).message);
+      if (requestId === sequence.current) setSyncError((cause as Error).message);
     } finally {
       setLoading(false);
     }
@@ -186,7 +183,7 @@ export default function ResearchApp({
   useEffect(() => {
     if (!snapshot?.group) return;
     const refresh = () => {
-      setToday(todayInVienna());
+      setNow(viennaNow());
       if (document.visibilityState === "visible") void load();
     };
     const timer = setInterval(refresh, 30000);
@@ -244,12 +241,13 @@ export default function ResearchApp({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [editor, importOpen, exportOpen, panel, me, section, selectedDay, view]);
   const activeMembers = data.members.filter((member) => member.active);
-  const todayKey = dateKey(today);
+  const todayKey = now.date;
   const [rangeStart, rangeEnd] = periodRange(date, view);
+  // Availability depends on everyone's bookings, so PC Bookings has no member filter.
   const filtered = data.items.filter(
     (item) =>
-      types.includes(item.type) &&
-      (owner === "all" || item.ownerId === owner) &&
+      (types.includes(item.type) || (section === "bookings" && item.type === "lab_pc")) &&
+      (section === "bookings" || owner === "all" || item.ownerId === owner) &&
       matchesSearch(item, data.members, search),
   );
   const sectionType = SECTION_TYPES[section];
@@ -297,6 +295,7 @@ export default function ResearchApp({
     sequence.current++;
     setBusy(true);
     setError("");
+    let conflict = false;
     try {
       const response = await fetch("/api/workspace", {
         method: "POST",
@@ -309,9 +308,11 @@ export default function ResearchApp({
         feedToken?: string;
         notice?: string;
       };
+      conflict = response.status === 409;
       if (!response.ok) throw new Error(result.error);
       const { resetCode, feedToken: issuedFeedToken, ...next } = result;
       setSnapshot(next);
+      setSyncError("");
       if (resetCode)
         setIssuedReset({ memberId: String(command.id), code: resetCode });
       if (issuedFeedToken) setFeedToken(issuedFeedToken);
@@ -323,6 +324,8 @@ export default function ResearchApp({
     } finally {
       setBusy(false);
       mutating.current = false;
+      // Show the newer data that caused the conflict.
+      if (conflict) void load();
     }
   };
   const createItem = (
@@ -334,7 +337,8 @@ export default function ResearchApp({
   // Omitting repeat keeps the item's series as it is.
   const saveItem = (item: Item, repeat?: Repeat | null) => {
     const { id, ...rest } = item;
-    return mutate({ action: "saveItem", item: id ? item : rest, repeat });
+    return mutate({ action: "saveItem", item: id ? item : rest, repeat },
+      item.type === "lab_pc" ? (id ? "Booking updated" : "Booking created") : undefined);
   };
   const toggleDone = (item: Item) =>
     saveItem({ ...item, status: item.status === "done" ? "todo" : "done" });
@@ -349,14 +353,15 @@ export default function ResearchApp({
         : [...current, type],
     );
   const goToday = () => {
-    const value = todayInVienna();
-    setDate(value);
-    setToday(value);
-    setSelectedDay(dateKey(value));
+    const value = viennaNow();
+    setNow(value);
+    setDate(parseDate(value.date));
+    setSelectedDay(value.date);
   };
   const copyCode = async (code: string, copied: string) => {
     try {
       await navigator.clipboard.writeText(code);
+      setError("");
       setToast(copied);
     } catch {
       // The browser refuses clipboard access without permission or focus.
@@ -368,6 +373,7 @@ export default function ResearchApp({
       key={key}
       aria-label={TITLES[key]}
       title={TITLES[key]}
+      aria-current={section === key ? "page" : undefined}
       className={section === key ? "nav-item active" : "nav-item"}
       onClick={() => changeSection(key)}
     >
@@ -387,7 +393,7 @@ export default function ResearchApp({
     </button>
   );
   return (
-    <FeedbackContext.Provider value={error}>
+    <FeedbackContext.Provider value={{ error: shownError, clearError }}>
       <div className={`app-shell ${collapsed ? "sidebar-collapsed" : ""}`}>
         {menuOpen && (
           <button
@@ -418,6 +424,7 @@ export default function ResearchApp({
                 ["tasks", CheckSquare],
                 ["meetings", Video],
                 ["milestones", Flag],
+                ["bookings", Monitor],
               ] as const
             ).map(([key, Icon]) => navButton(key, Icon))}
           </nav>
@@ -506,7 +513,7 @@ export default function ResearchApp({
             <div className="topbar-right">
               <span className="sync-state">
                 <span className="sync-dot" />
-                {loading ? "Connecting" : error ? "Sync error" : "Synced"}
+                {loading ? "Connecting" : syncError ? "Sync error" : "Synced"}
               </span>
               <MemberAvatars members={activeMembers} />
               <button
@@ -522,12 +529,13 @@ export default function ResearchApp({
             </div>
           </header>
           <div className="content">
-            {error && (
+            {shownError && (
               <div className="error-banner" role="alert">
                 <Info size={17} />
-                <span>{error}</span>
-                <button onClick={() => void load()}>Retry</button>
-                <button aria-label="Dismiss error" onClick={() => setError("")}>
+                <span>{shownError}</span>
+                {/* Retry reloads data; it cannot repeat a failed action. */}
+                {!error && <button onClick={() => void load()}>Retry</button>}
+                <button aria-label="Dismiss error" onClick={() => error ? setError("") : setSyncError("")}>
                   <X size={16} />
                 </button>
               </div>
@@ -572,23 +580,25 @@ export default function ResearchApp({
                     </div>
                   </div>
                   <div className="filter-toolbar">
-                    <label className="member-filter">
-                      <Users size={14} />
-                      <select
-                        aria-label="Filter by member"
-                        value={owner}
-                        onChange={(event) => setOwner(event.target.value)}
-                      >
-                        <option value="all">All members</option>
-                        {data.members.map((member) => (
-                          <option key={member.id} value={member.id}>
-                            {member.name}
-                            {!member.active ? " (Inactive)" : ""}
-                          </option>
-                        ))}
-                      </select>
-                      <ChevronDown size={12} />
-                    </label>
+                    {section !== "bookings" && (
+                      <label className="member-filter">
+                        <Users size={14} />
+                        <select
+                          aria-label="Filter by member"
+                          value={owner}
+                          onChange={(event) => setOwner(event.target.value)}
+                        >
+                          <option value="all">All members</option>
+                          {data.members.map((member) => (
+                            <option key={member.id} value={member.id}>
+                              {member.name}
+                              {!member.active ? " (Inactive)" : ""}
+                            </option>
+                          ))}
+                        </select>
+                        <ChevronDown size={12} />
+                      </label>
+                    )}
                     <div className="spacer" />
                     <label className="search-box">
                       <Search size={15} />
@@ -684,7 +694,7 @@ export default function ResearchApp({
                             setEditor(item);
                           }}
                         >
-                          <span className={`type-symbol ${item.type}`} />
+                          {item.type === "lab_pc" ? <Monitor size={14} /> : <span className={`type-symbol ${item.type}`} />}
                           <div>
                             <strong>{item.title}</strong>
                             <span>
@@ -702,18 +712,21 @@ export default function ResearchApp({
                           <Search size={24} />
                           <h3>No matching items</h3>
                           <p>
-                            Try another keyword, or adjust member and type
-                            filters.
+                            {section === "bookings"
+                              ? "Try another keyword."
+                              : "Try another keyword, or adjust member and type filters."}
                           </p>
-                          <button
-                            className="button"
-                            onClick={() => {
-                              setOwner("all");
-                              setTypes(["task", "meeting", "milestone"]);
-                            }}
-                          >
-                            Clear member & type filters
-                          </button>
+                          {section !== "bookings" && (
+                            <button
+                              className="button"
+                              onClick={() => {
+                                setOwner("all");
+                                setTypes([...ITEM_TYPES]);
+                              }}
+                            >
+                              Clear member & type filters
+                            </button>
+                          )}
                         </div>
                       )}
                     </div>
@@ -725,9 +738,10 @@ export default function ResearchApp({
                       members={data.members}
                       selected={selectedDay}
                       today={todayKey}
+                      isFinished={(item) => isFinished(item, now)}
                       onDay={setSelectedDay}
                       onSelect={setEditor}
-                      canComplete={(item) => !busy && !!me && canEdit(me, item)}
+                      canComplete={(item) => item.type !== "lab_pc" && !busy && !!me && canEdit(me, item)}
                       onToggleDone={toggleDone}
                       onAdd={createItem}
                       onMonth={(value) => {
@@ -798,7 +812,7 @@ export default function ResearchApp({
                       </div>
                     </div>
                   ) : (
-                    <div className="meeting-list">
+                    <div className="meeting-list" role="region" aria-label={TITLES[section]}>
                       {sectionItems.map((item) => (
                           <button
                             className={`meeting-card color-${ownerColor(item.ownerId)}`}
@@ -815,7 +829,9 @@ export default function ResearchApp({
                                 {itemTimeLabel(item)}
                               </span>
                               <h3>{item.title}</h3>
-                              <p>
+                              {section === "bookings" ? (
+                                <p>Booked by {ownerName(item.ownerId)}</p>
+                              ) : <p>
                                 {item.location || "TBD"} ·{" "}
                                 {
                                   data.attendance.filter(
@@ -825,19 +841,27 @@ export default function ResearchApp({
                                   ).length
                                 }{" "}
                                 attending
-                              </p>
+                              </p>}
                             </div>
                             <ArrowUpRight size={18} />
                           </button>
                         ))}
-                      {sectionItems.length === 0 && (
+                      {sectionItems.length === 0 && (section === "bookings" ? (
+                        <Empty
+                          icon={<Monitor size={27} />}
+                          title="No PC bookings this period"
+                          description="Reserve the shared lab PC."
+                          actionLabel="Book the lab PC"
+                          onAction={() => createItem(selectedDay >= rangeStart && selectedDay <= rangeEnd ? selectedDay : rangeStart)}
+                        />
+                      ) : (
                         <Empty
                           icon={<Video size={27} />}
                           title="No meetings scheduled"
                           description="Schedule a meeting for this period."
                           onAction={() => createItem(selectedDay, "meeting")}
                         />
-                      )}
+                      ))}
                     </div>
                   )}
                   {section === "calendar" && (
@@ -850,7 +874,7 @@ export default function ResearchApp({
                             aria-pressed={types.includes(type as ItemType)}
                             onClick={() => toggleType(type as ItemType)}
                           >
-                            <i className={`type-symbol ${type}`} />
+                            {type === "lab_pc" ? <Monitor size={13} /> : <i className={`type-symbol ${type}`} />}
                             {label}
                           </button>
                         ))}
@@ -889,17 +913,19 @@ export default function ResearchApp({
                         </span>
                         <strong>{item.title}</strong>
                         <span className="agenda-item-meta">
-                          {item.type === "meeting" ? (
+                          {item.type === "lab_pc" ? (
+                            <Monitor size={12} />
+                          ) : item.type === "meeting" ? (
                             <Video size={12} />
                           ) : item.type === "milestone" ? (
                             <Flag size={12} />
                           ) : (
                             <CheckSquare size={12} />
                           )}
-                          {item.location || ownerName(item.ownerId)}
-                          <span className="agenda-status">
+                          {item.type === "lab_pc" ? ownerName(item.ownerId) : item.location || ownerName(item.ownerId)}
+                          {item.type !== "lab_pc" && <span className="agenda-status">
                             {STATUS_LABELS[item.status]}
-                          </span>
+                          </span>}
                         </span>
                       </button>
                     ))}
@@ -915,7 +941,7 @@ export default function ResearchApp({
                     onClick={() => createItem(selectedDay)}
                   >
                     <Plus size={14} />
-                    Add item
+                    {section === "bookings" ? "New booking" : "Add item"}
                   </button>
                   <div className="agenda-divider" />
                   <div className="section-row">
@@ -972,7 +998,7 @@ export default function ResearchApp({
             onDelete={(item) =>
               mutate(
                 { action: "deleteItem", id: item.id, version: item.version },
-                "Item deleted",
+                item.type === "lab_pc" ? "Booking cancelled" : "Item deleted",
               )
             }
             onRsvp={(id, response) =>
@@ -1065,7 +1091,7 @@ export default function ResearchApp({
             account={snapshot?.user ?? null}
             turnstileSiteKey={turnstileSiteKey}
             busy={busy}
-            error={error}
+            error={shownError}
             onSubmit={mutate}
             onSkip={() => setSkipOnboarding(true)}
           />
@@ -1076,9 +1102,9 @@ export default function ResearchApp({
             {toast}
           </div>
         )}
-        {error && (editor || panel) && (
+        {shownError && (editor || panel) && (
           <div className="dialog-error" role="alert">
-            {error}
+            {shownError}
           </div>
         )}
       </div>
@@ -1143,11 +1169,13 @@ function Empty({
   icon,
   title,
   description,
+  actionLabel = "New Item",
   onAction,
 }: {
   icon: React.ReactNode;
   title: string;
   description: string;
+  actionLabel?: string;
   onAction: () => void;
 }) {
   return (
@@ -1157,7 +1185,7 @@ function Empty({
       <p>{description}</p>
       <button className="button" onClick={onAction}>
         <Plus size={15} />
-        New Item
+        {actionLabel}
       </button>
     </div>
   );

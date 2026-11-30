@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { checkPcBookings } from './lab-pc-bookings.mjs';
 const base=process.env.TEST_BASE_URL || 'http://127.0.0.1:5173';
 if(!['localhost','127.0.0.1'].includes(new URL(base).hostname))throw Error('Local tests only');
 const run=crypto.randomUUID();let checks=0;
@@ -9,7 +10,7 @@ const runIp=testNetwork()+'1';
 
 async function req(client, body, expected=200, extra={}){
  const r=await fetch(base+'/api/workspace',{method:body?'POST':'GET',headers:{Origin:base,'Content-Type':'application/json','cf-connecting-ip':client.ip??runIp,...(client.cookie?{Cookie:client.cookie}:{}),...extra},body:body?JSON.stringify(body):undefined});
- const data=await r.json();assert.equal(r.status,expected,JSON.stringify(data));checks++;
+ const data=await r.json();assert.ok([expected].flat().includes(r.status),`Expected ${expected}, received ${r.status}: ${JSON.stringify(data)}`);checks++;
  const cookie=r.headers.get('set-cookie');if(cookie)client.cookie=cookie.split(';')[0];return data;
 }
 const a={},b={},c={},anon={};const password='Local-test-password-2026';
@@ -103,6 +104,7 @@ assert.equal((await req(c)).group.name,'Other '+run);
 const relab=await req(a,{action:'createGroup',name:'Second lab '+run,displayName:'Owner',color:'blue'});
 assert.equal(relab.items.length,0);
 await req(b,{action:'joinGroup',code:relab.group.inviteCode,displayName:'Member',color:'red'});
+await checkPcBookings(req, a, b, c);
 await req(a, {action: 'deleteAccount', current: password}, 409);
 await req(b, {action: 'deleteAccount', current: changedPass});
 assert.equal((await req(a)).members.filter(m => m.id === b.id).length, 0);

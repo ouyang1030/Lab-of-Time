@@ -41,7 +41,12 @@ await req(owner, { action: 'removeMember', id: 'missing-member' }, 404);
 const fields = { title: 'Shared work', type: 'task', ownerId: member.id, date: '2026-12-31', time: '09:00', endTime: '10:00', cycle: 'week', status: 'todo', priority: 'normal', description: 'Keep this work', location: '' };
 for (const [type, status] of [['task', 'todo'], ['task', 'done'], ['meeting', 'todo'], ['milestone', 'doing']])
   await req(member, { action: 'saveItem', item: { ...fields, type, status, title: `${type}-${status}` } });
+const book = (client, date, endDate = date) => req(client, { action: 'saveItem', item: { ...fields, title: `Booking ${date}`, type: 'lab_pc', ownerId: client.id, date, endDate } });
+const hasBooking = (snapshot, date) => snapshot.items.some(item => item.type === 'lab_pc' && item.date === date);
+await book(member, '2020-01-01');
 const before = await req(member);
+// Open bookings are released below, so they are not part of the handover.
+await book(member, '2099-01-01');
 const meeting = before.items.find(item => item.type === 'meeting');
 await req(owner, { action: 'rsvp', id: meeting.id, response: 'yes' });
 await req(member, { action: 'rsvp', id: meeting.id, response: 'yes' });
@@ -61,6 +66,8 @@ assert.equal(removed.items.length, before.items.length);
 for (const original of before.items) {
   assert.deepEqual(removed.items.find(item => item.id === original.id), { ...original, ownerId: owner.id, version: original.version + 1 });
 }
+assert.ok(hasBooking(removed, '2020-01-01') && !hasBooking(removed, '2099-01-01'));
+assert.ok(hasBooking(await book(owner, '2099-01-01'), '2099-01-01'));
 assert.deepEqual(removed.attendance, [{ itemId: meeting.id, memberId: owner.id, response: 'yes' }]);
 assert.equal((await req(outside)).group.id, otherLab.id);
 const unassigned = await req(member);
@@ -80,6 +87,8 @@ await req(member, { action: 'syncSubscription', id: oldFeed }, 404);
 await req(member, { action: 'leaveGroup' });
 await join(member);
 await req(member, { action: 'saveItem', item: { ...fields, title: 'Voluntary handover' } });
+await book(member, '2020-02-01', '2098-01-01');
+await book(member, '2099-02-01');
 await req(member, { action: 'rsvp', id: meeting.id, response: 'no' });
 await req(member, { action: 'subscribeCalendar', sourceName: 'Departure feed', url: 'https://membership-test.invalid/calendar.ics' });
 await req(owner, { action: 'role', id: member.id, role: 'admin' });
@@ -91,6 +100,9 @@ assert.equal((await req(member)).hasWorkspace, false);
 const handedOver = await req(owner);
 assert.ok(handedOver.items.every(item => item.ownerId === owner.id));
 assert.equal(handedOver.items.find(item => item.title === 'Voluntary handover').version, 2);
+// Leaving frees the current and upcoming bookings, but not the owner's own.
+assert.ok(!hasBooking(handedOver, '2020-02-01') && !hasBooking(handedOver, '2099-02-01'));
+assert.ok(hasBooking(handedOver, '2020-01-01') && hasBooking(handedOver, '2099-01-01'));
 assert.equal(handedOver.attendance.some(row => row.memberId === member.id), false);
 // A stale editor must not overwrite the reassignment.
 await req(owner, { action: 'saveItem', item: { ...before.items[0], ownerId: owner.id } }, 409);
@@ -102,4 +114,4 @@ assert.equal((await req(member, { action: 'createGroup', name: 'Fresh start', di
 
 // Clean up only the accounts and labs created by this run.
 for (const client of [owner, member, outside]) await req(client, { action: 'deleteAccount', current: password });
-console.log(`${checks} membership API checks passed: removal, leaving, role guards, isolation, item handover, reset revocation, RSVP/feed cleanup, retained accounts and rejoining.`);
+console.log(`${checks} membership API checks passed: removal, leaving, role guards, isolation, item handover, released PC bookings, reset revocation, RSVP/feed cleanup, retained accounts and rejoining.`);

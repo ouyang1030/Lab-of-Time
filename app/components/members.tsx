@@ -42,12 +42,14 @@ export default function Members({
             {confirmation.action === "leaveGroup" ? (
               <>Are you sure you want to leave <strong>{data.group.name}</strong>?
                 Your account will remain active and you can join or create another lab.
-                All your tasks, meetings and milestones, including completed items, will be transferred to the lab owner.
+                Your current and upcoming PC bookings will be cancelled.
+                All your other items, including completed items and past bookings, will be transferred to the lab owner.
                 Your meeting responses and calendar subscriptions will be removed.</>
             ) : confirmation.action === "removeMember" ? (
               <>Remove <strong>{confirmation.member.name}</strong> from <strong>{data.group.name}</strong>?
                 Their account will remain active and they can join or create another lab.
-                All their tasks, meetings and milestones, including completed items, will be transferred to you.
+                Their current and upcoming PC bookings will be cancelled.
+                All their other items, including completed items and past bookings, will be transferred to you.
                 Their meeting responses and calendar subscriptions will be removed. This cannot be undone.</>
             ) : transferReady ? (
               <>Confirm the transfer to <strong>{confirmation.member.name}</strong>.

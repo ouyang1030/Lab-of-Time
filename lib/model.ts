@@ -1,7 +1,8 @@
 import type { RepeatEvery } from "./repeat";
 
 export type View = "week" | "month" | "quarter" | "year";
-export type ItemType = "task" | "meeting" | "milestone";
+export const ITEM_TYPES = ["task", "meeting", "milestone", "lab_pc"] as const;
+export type ItemType = (typeof ITEM_TYPES)[number];
 export type Role = "owner" | "admin" | "member";
 export const MEMBER_COLORS = {
   blue: "Royal blue",
@@ -98,7 +99,8 @@ export const TYPE_LABELS = {
   task: "Task",
   meeting: "Meeting",
   milestone: "Milestone",
-};
+  lab_pc: "PC Booking",
+} satisfies Record<ItemType, string>;
 export const STATUS_LABELS = {
   todo: "To do",
   doing: "In progress",

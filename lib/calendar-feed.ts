@@ -31,7 +31,7 @@ export function feedItems({ memberId, scope, from, items, attendance }: FeedSour
     (item) =>
       item.importedBy !== memberId &&
       lastItemDate(item) >= from &&
-      (scope === "lab" || item.ownerId === memberId || attending.has(item.id)),
+      (scope === "lab" || item.ownerId === memberId || (item.type === "meeting" && attending.has(item.id))),
   );
 }
 

@@ -1,4 +1,4 @@
-import { FEED_SCOPES, MEMBER_COLORS, type MemberColor } from "../lib/model";
+import { FEED_SCOPES, ITEM_TYPES, MEMBER_COLORS, type MemberColor } from "../lib/model";
 import type { RepeatEvery } from "../lib/repeat";
 import {
   integer,
@@ -35,7 +35,7 @@ export const items = sqliteTable("items", {
     .notNull()
     .references(() => groups.id),
   title: text("title").notNull(),
-  type: text("type", { enum: ["task", "meeting", "milestone"] }).notNull(),
+  type: text("type", { enum: ITEM_TYPES }).notNull(),
   ownerId: text("owner_id").notNull(),
   date: text("date").notNull(),
   time: text("time").notNull(),

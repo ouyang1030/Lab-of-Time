@@ -13,6 +13,7 @@ import {
 } from "../lib/calendar.ts";
 import { canEdit } from "../lib/model.ts";
 import { toCalendar } from "../lib/ics.ts";
+import { changeItemType, isFinished, pcBookingSlot, viennaDateTime } from "../lib/item-dates.ts";
 
 test("Monday weeks span year boundaries without dropping dates", () => {
   assert.equal(dateKey(startOfWeek(parseDate("2027-01-03"))), "2026-12-28");
@@ -242,4 +243,47 @@ test("ICS export keeps every text value on its own content line", () => {
   assert.ok(lines.includes("SUMMARY:Review\\nBEGIN:VALARM"));
   assert.ok(lines.includes("DESCRIPTION:a\\nb\\nc"));
   assert.ok(!lines.some((line) => line.startsWith("BEGIN:VALARM")));
+});
+
+const scheduled = (fields) => ({
+  type: "task", date: "2026-12-01", time: "09:00", endDate: "", endTime: "", allDay: false, ...fields,
+});
+test("A PC booking ignores end times the form never shows", () => {
+  const hour = (date, time, endDate, endTime) => ({ date, time, endDate, endTime, allDay: false });
+  const milestone = { type: "milestone", endDate: "2026-12-05", time: "17:00" };
+  for (const endTime of ["10:00", ""])
+    assert.deepEqual(pcBookingSlot(scheduled({ ...milestone, endTime })), hour("2026-12-05", "17:00", "2026-12-05", "18:00"));
+  // All-day end dates are exclusive: this milestone is due on Dec 4.
+  assert.deepEqual(pcBookingSlot(scheduled({ ...milestone, allDay: true, endTime: "10:00" })), hour("2026-12-04", "17:00", "2026-12-04", "18:00"));
+  assert.deepEqual(pcBookingSlot(scheduled({ type: "meeting", allDay: true, endDate: "2026-12-05", endTime: "10:00" })), hour("2026-12-01", "09:00", "2026-12-01", "10:00"));
+  assert.deepEqual(pcBookingSlot(scheduled({ type: "meeting", endDate: "2026-12-02", endTime: "01:00" })), hour("2026-12-01", "09:00", "2026-12-02", "01:00"));
+  assert.deepEqual(pcBookingSlot(scheduled({ date: "2026-12-31", time: "23:30" })), hour("2026-12-31", "23:30", "2027-01-01", "00:30"));
+});
+test("Switching back from a PC booking restores the schedule unless its slot was edited", () => {
+  const task = scheduled({ allDay: true, endDate: "2026-12-05" });
+  const milestone = scheduled({ type: "milestone", endDate: "2026-12-05", time: "17:00", endTime: "10:00" });
+  for (const before of [task, milestone]) {
+    const booking = changeItemType(before, "lab_pc", null);
+    assert.deepEqual(changeItemType(booking, before.type, before), before);
+  }
+  const renamed = { ...changeItemType(task, "lab_pc", null), title: "Render" };
+  assert.deepEqual(changeItemType(renamed, "task", task), { ...task, title: "Render" });
+  const asTask = changeItemType(changeItemType(milestone, "lab_pc", null), "task", milestone);
+  assert.deepEqual(asTask, { ...milestone, type: "task", endTime: "" });
+  const edited = { ...changeItemType(task, "lab_pc", null), time: "14:00", endTime: "16:00" };
+  assert.deepEqual(changeItemType(edited, "meeting", task), { ...edited, type: "meeting" });
+});
+test("Booking cut-offs use Vienna time across midnight and daylight saving", () => {
+  assert.deepEqual(viennaDateTime(new Date("2026-12-31T23:05:00Z")), { date: "2027-01-01", time: "00:05" });
+  assert.deepEqual(viennaDateTime(new Date("2026-07-01T22:30:00Z")), { date: "2026-07-02", time: "00:30" });
+});
+test("PC bookings finish when their end passes; other items finish when done", () => {
+  const booking = scheduled({ type: "lab_pc", status: "todo", date: "2026-12-31", time: "23:00", endDate: "2027-01-01", endTime: "01:00" });
+  assert.equal(isFinished(booking, { date: "2026-12-31", time: "23:59" }), false);
+  assert.equal(isFinished(booking, { date: "2027-01-01", time: "00:59" }), false);
+  assert.equal(isFinished(booking, { date: "2027-01-01", time: "01:00" }), true);
+  assert.equal(isFinished({ ...booking, endDate: "", endTime: "23:30" }, { date: "2026-12-31", time: "23:30" }), true);
+  const later = { date: "2027-06-01", time: "12:00" };
+  assert.equal(isFinished({ ...booking, type: "meeting" }, later), false);
+  assert.equal(isFinished({ ...booking, type: "task", status: "done" }, { date: "2026-01-01", time: "00:00" }), true);
 });

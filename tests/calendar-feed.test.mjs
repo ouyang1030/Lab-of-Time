@@ -35,6 +35,12 @@ test("My items feed holds assigned items and accepted meetings only", () => {
   assert.deepEqual(ids("mine"), ["my-task", "accepted-meeting", "ends-on-window-start"]);
 });
 
+test("A meeting converted into a PC booking appears in the booker's personal feed", () => {
+  const booking = item("accepted-meeting", { type: "lab_pc", ownerId: "alex" });
+  assert.deepEqual(feedItems({ ...source, items: [booking] }), []);
+  assert.deepEqual(feedItems({ ...source, items: [booking], memberId: "alex" }), [booking]);
+});
+
 test("Whole lab feed holds every lab item except the member's own imports and old items", () => {
   assert.deepEqual(ids("lab"), ["my-task", "their-task", "accepted-meeting", "declined-meeting", "their-import", "ends-on-window-start"]);
 });
