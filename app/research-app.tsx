@@ -182,15 +182,22 @@ export default function ResearchApp({
   }, [load]);
   useEffect(() => {
     if (!snapshot?.group) return;
-    const refresh = () => {
-      setNow(viennaNow());
+    const updateClock = () => setNow(viennaNow());
+    const refreshData = () => {
       if (document.visibilityState === "visible") void load();
     };
-    const timer = setInterval(refresh, 30000);
-    window.addEventListener("focus", refresh);
+    const onFocus = () => {
+      updateClock();
+      refreshData();
+    };
+    // The clock is local, but each data refresh reads every item in the lab.
+    const clockTimer = setInterval(updateClock, 30_000);
+    const dataTimer = setInterval(refreshData, 60_000);
+    window.addEventListener("focus", onFocus);
     return () => {
-      clearInterval(timer);
-      window.removeEventListener("focus", refresh);
+      clearInterval(clockTimer);
+      clearInterval(dataTimer);
+      window.removeEventListener("focus", onFocus);
     };
   }, [snapshot?.group, load]);
   useEffect(() => {
@@ -874,7 +881,7 @@ export default function ResearchApp({
                             aria-pressed={types.includes(type as ItemType)}
                             onClick={() => toggleType(type as ItemType)}
                           >
-                            {type === "lab_pc" ? <Monitor size={13} /> : <i className={`type-symbol ${type}`} />}
+                            <i className={`type-symbol ${type}`} />
                             {label}
                           </button>
                         ))}

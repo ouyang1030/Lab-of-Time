@@ -279,6 +279,11 @@ input[type="checkbox"] {
   height: 7px;
   border-radius: 1px;
 }
+.type-symbol.lab_pc {
+  background: transparent;
+  border: 1.5px solid #999;
+  border-radius: 1px;
+}
 .sidebar-note {
   padding: 22px 13px;
   margin-top: 32px;
@@ -965,6 +970,9 @@ button.lab-name:focus-visible,
 .calendar-footer .type-symbol {
   width: 5px;
   height: 5px;
+}
+.calendar-footer .type-symbol.lab_pc {
+  width: 7px;
 }
 .agenda {
   padding: 3px 0;
